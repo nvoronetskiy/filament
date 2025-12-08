@@ -12,8 +12,12 @@ endif()
 
 if (WIN32 AND IS_64_BIT)
     enable_language(ASM_MASM)
-    set_property(SOURCE src/BlueGLCoreWindowsImpl.S PROPERTY LANGUAGE ASM_MASM)
-endif()
+    set_source_files_properties(
+        BlueGLCoreWindowsImpl.S
+        PROPERTIES
+        LANGUAGE ASM_MASM
+  )
+endif()  
 
 # public headers are always in include/${TARGET}/
 file(GLOB_RECURSE PUBLIC_HDRS ${PUBLIC_HDR_DIR}/${TARGET}/*.h)
@@ -82,7 +86,7 @@ add_executable(test_${TARGET}
 
 if (LINUX)
     target_link_libraries(test_${TARGET} PUBLIC dl)
-endif()
+endif() 
 
 # and we're linking against the libraries below, importing their public headers
 target_link_libraries(test_${TARGET} LINK_PUBLIC ${TARGET})

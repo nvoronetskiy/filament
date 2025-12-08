@@ -24,7 +24,7 @@
 #include <utils/Hash.h>
 #include <utils/Log.h>
 
-#include <spirv_glsl.hpp>
+#include <spirv_cross/spirv_glsl.hpp>
 #include <spirv-tools/libspirv.h>
 
 #include <matdbg/JsonWriter.h>

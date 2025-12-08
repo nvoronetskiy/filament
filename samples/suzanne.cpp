@@ -37,7 +37,7 @@
 #include <filamentapp/FilamentApp.h>
 #include <filamentapp/IBL.h>
 
-#include <getopt/getopt.h>
+#include <getopt.h>
 
 #include <utils/Path.h>
 

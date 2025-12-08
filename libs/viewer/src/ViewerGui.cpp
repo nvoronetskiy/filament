@@ -596,7 +596,7 @@ void ViewerGui::renderUserInterface(float timeStepInSeconds, View* guiView, floa
         // TODO: this is not the best way to handle high DPI in ImGui, but it is fine when using the
         // proggy font. Users need to refresh their window when dragging between displays with
         // different pixel ratios.
-        io.FontGlobalScale = pixelRatio;
+        //io.FontGlobalScale = pixelRatio;
         ImGui::GetStyle().ScaleAllSizes(pixelRatio);
     }
 

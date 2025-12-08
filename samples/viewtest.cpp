@@ -28,7 +28,7 @@
 
 #include <utils/EntityManager.h>
 
-#include <getopt/getopt.h>
+#include <getopt.h>
 
 #include <iostream>
 #include <string>

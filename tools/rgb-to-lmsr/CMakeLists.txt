@@ -13,7 +13,7 @@ set(SRCS src/main.cpp)
 # ==================================================================================================
 add_executable(${TARGET} ${SRCS})
 
-target_link_libraries(${TARGET} getopt utils math)
+target_link_libraries(${TARGET} getopt::getopt_static utils math)
 
 set_target_properties(${TARGET} PROPERTIES FOLDER Tools)
 

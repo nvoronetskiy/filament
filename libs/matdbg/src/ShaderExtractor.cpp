@@ -26,7 +26,7 @@
 
 #include <backend/DriverEnums.h>
 
-#include <spirv_glsl.hpp>
+#include <spirv_cross/spirv_glsl.hpp>
 #include <spirv-tools/libspirv.h>
 
 using namespace filament;

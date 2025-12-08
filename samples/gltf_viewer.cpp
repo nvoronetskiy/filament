@@ -46,7 +46,7 @@
 
 #include <private/filament/EngineEnums.h>
 
-#include <getopt/getopt.h>
+#include <getopt.h>
 
 #include <utils/NameComponentManager.h>
 #include <utils/Log.h>

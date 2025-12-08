@@ -28,8 +28,8 @@ include_directories(${PUBLIC_HDR_DIR})
 add_library(${TARGET} STATIC ${PUBLIC_HDRS} ${SRCS})
 
 set(GEOMETRY_DEPS
-    meshoptimizer
-    mikktspace
+    meshoptimizer::meshoptimizer
+    mikktspace::mikktspace
 )
 
 target_link_libraries(${TARGET} PUBLIC math utils)

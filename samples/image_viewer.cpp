@@ -38,7 +38,7 @@
 
 #include <camutils/Manipulator.h>
 
-#include <getopt/getopt.h>
+#include <getopt.h>
 
 #include <math/half.h>
 #include <math/vec3.h>

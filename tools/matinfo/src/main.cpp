@@ -14,7 +14,7 @@
  * limitations under the License.
  */
 
-#include <getopt/getopt.h>
+#include <getopt.h>
 
 #include <utils/Path.h>
 
@@ -25,7 +25,7 @@
 #include <matdbg/ShaderInfo.h>
 #include <matdbg/TextWriter.h>
 
-#include <spirv_glsl.hpp>
+#include <spirv_cross/spirv_glsl.hpp>
 #include <spirv-tools/libspirv.h>
 
 #include <chrono>

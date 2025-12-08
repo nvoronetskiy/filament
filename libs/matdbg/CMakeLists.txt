@@ -76,15 +76,15 @@ add_library(${TARGET} STATIC ${PUBLIC_HDRS} ${SRCS})
 
 target_link_libraries(${TARGET} PUBLIC
         backend_headers
-        civetweb
+        civetweb::civetweb civetweb::civetweb-cpp
         filabridge
         filaflat
         filamat
-        glslang
+        glslang::glslang
         matdbg_resources
-        SPIRV
+        glslang::SPIRV
         spirv-cross-glsl
-        SPIRV-Tools
+        SPIRV-Tools-static
         utils
 )
 
@@ -112,8 +112,8 @@ endif()
 set(MATDBG_DEPS
     matdbg
     matdbg_resources
-    civetweb
-    SPIRV-Tools
+    civetweb::civetweb civetweb::civetweb-cpp
+    SPIRV-Tools-static
     spirv-cross-core
     spirv-cross-glsl
     )

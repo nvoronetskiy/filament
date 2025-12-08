@@ -190,7 +190,7 @@ target_include_directories(gltfio_core PUBLIC ${PUBLIC_HDR_DIR})
 set_target_properties(gltfio_core PROPERTIES FOLDER Libs)
 
 target_compile_definitions(gltfio_core PUBLIC -DGLTFIO_DRACO_SUPPORTED=1)
-target_link_libraries(gltfio_core PUBLIC dracodec meshoptimizer)
+target_link_libraries(gltfio_core PUBLIC dracodec meshoptimizer::meshoptimizer)
 
 if (WEBGL_PTHREADS)
     target_compile_definitions(gltfio_core PUBLIC -DFILAMENT_WASM_THREADS)
@@ -212,7 +212,6 @@ if (NOT WEBGL AND NOT ANDROID AND NOT IOS)
     endif()
 
     install(TARGETS ${TARGET} ARCHIVE DESTINATION lib/${DIST_DIR})
-
 endif()
 
 # ==================================================================================================

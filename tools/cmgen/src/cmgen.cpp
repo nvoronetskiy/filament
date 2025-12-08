@@ -44,7 +44,7 @@
 
 #include <string.h>
 
-#include <getopt/getopt.h>
+#include <getopt.h>
 
 
 using namespace filament::math;

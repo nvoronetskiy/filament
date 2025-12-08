@@ -22,7 +22,7 @@
 
 #pragma clang diagnostic push
 #pragma clang diagnostic ignored "-Warray-bounds"
-#include <basisu_comp.h>
+#include <basisu/encoder/basisu_comp.h>
 #pragma clang diagnostic pop
 
 namespace image {
@@ -172,7 +172,7 @@ BasisEncoder* Builder::build() {
     params.m_ktx2_srgb_transfer_func = !mImpl->linear;
 
     // Select the same quality that the basis tool selects by default (midpoint of range).
-    params.m_quality_level = 128;
+    //params.m_quality_level = 128;
 
     // This is the default zstd compression level used by the basisu cmdline cool.
     params.m_ktx2_zstd_supercompression_level = 6;
@@ -181,7 +181,7 @@ BasisEncoder* Builder::build() {
     params.m_read_source_images = false;
 
     // We do not want basis to write the file, we want to manually dump "get_output_ktx2_file()"
-    params.m_write_output_basis_files = false;
+    //params.m_write_output_basis_files = false;
 
     basisu::basis_compressor* encoder = new basisu::basis_compressor();
 

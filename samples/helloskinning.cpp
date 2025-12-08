@@ -37,7 +37,7 @@
 #include <cmath>
 #include <iostream>
 
-#include <getopt/getopt.h>
+#include <getopt.h>
 
 #include "generated/resources/resources.h"
 

@@ -33,7 +33,7 @@
 
 #include <filameshio/MeshReader.h>
 
-#include <getopt/getopt.h>
+#include <getopt.h>
 
 #include <imgui.h>
 

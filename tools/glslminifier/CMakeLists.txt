@@ -12,7 +12,7 @@ set(SRCS src/main.cpp src/GlslMinify.cpp)
 # Target definitions
 # ==================================================================================================
 add_executable(${TARGET} ${SRCS})
-target_link_libraries(${TARGET} PRIVATE utils getopt)
+target_link_libraries(${TARGET} PRIVATE utils getopt::getopt_static)
 set_target_properties(${TARGET} PROPERTIES FOLDER Tools)
 
 # =================================================================================================

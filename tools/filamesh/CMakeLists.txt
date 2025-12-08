@@ -16,7 +16,7 @@ set(SRCS
 # ==================================================================================================
 add_executable(${TARGET} ${SRCS})
 
-target_link_libraries(${TARGET} PRIVATE assimp getopt filameshio meshoptimizer)
+target_link_libraries(${TARGET} PRIVATE assimp::assimp getopt::getopt_static filameshio meshoptimizer::meshoptimizer)
 set_target_properties(${TARGET} PROPERTIES FOLDER Tools)
 
 # ==================================================================================================

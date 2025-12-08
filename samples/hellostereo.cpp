@@ -39,7 +39,7 @@
 #include <filamentapp/Config.h>
 #include <filamentapp/FilamentApp.h>
 
-#include <getopt/getopt.h>
+#include <getopt.h>
 
 #include <iostream>
 #include <vector>

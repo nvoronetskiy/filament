@@ -593,11 +593,11 @@ if (APPLE OR LINUX)
     set(BACKEND_TEST_LIBS
         absl::str_format
         backend
-        getopt
+        getopt::getopt_static
         gtest
         imageio
         filamat
-        SPIRV
+        glslang::SPIRV
         spirv-cross-glsl)
     # Create input/output directories for test result images.
     file(MAKE_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/images/actual_images)
@@ -616,13 +616,13 @@ if (APPLE AND NOT IOS)
 
     set(BACKEND_TEST_DEPS
             OSDependent
-            SPIRV
-            SPIRV-Tools
+            glslang::SPIRV
+            SPIRV-Tools-static
             SPIRV-Tools-opt
             backend_test
-            getopt
+            getopt::getopt_static
             gtest
-            glslang
+            glslang::glslang
             spirv-cross-core
             spirv-cross-glsl
             spirv-cross-msl)
@@ -703,7 +703,7 @@ target_compile_options(metal_utils_test PRIVATE "-fobjc-arc")
 
 target_link_libraries(metal_utils_test PRIVATE
         backend
-        getopt
+        getopt::getopt_static
         gtest
         )
 

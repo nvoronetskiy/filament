@@ -15,7 +15,7 @@ set(SRCS src/main.cpp)
 # ==================================================================================================
 add_executable(${TARGET} ${HDRS} ${SRCS})
 
-target_link_libraries(${TARGET} PRIVATE imageio getopt)
+target_link_libraries(${TARGET} PRIVATE imageio getopt::getopt_static)
 
 set_target_properties(${TARGET} PROPERTIES FOLDER Tools)
 

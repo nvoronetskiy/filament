@@ -21,7 +21,7 @@
 #include <utils/Panic.h>
 
 #include <meshoptimizer.h>
-#include <mikktspace/mikktspace.h>
+#include <mikktspace.h>
 
 #include <vector>
 

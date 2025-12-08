@@ -18,7 +18,7 @@
 #include <iomanip>
 #include <iostream>
 
-#include <getopt/getopt.h>
+#include <getopt.h>
 
 #include <utils/Path.h>
 
