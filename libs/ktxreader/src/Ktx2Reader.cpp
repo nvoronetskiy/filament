@@ -380,7 +380,7 @@ Texture* Ktx2Reader::createTexture(ktx2_transcoder* transcoder, const void* data
         if (!info.isSupported || info.transferFunction != transfer) {
             continue;
         }
-        if (!basis_is_format_supported(info.basisFormat, transcoder->get_format())) {
+        if (!basis_is_format_supported(info.basisFormat, transcoder->get_basis_tex_format())) {
             continue;
         }
         const uint32_t layerIndex = 0;

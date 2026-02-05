@@ -852,7 +852,9 @@ endfunction()
 # Sub-projects
 # ==================================================================================================
 
+find_package(assimp CONFIG REQUIRED)
 find_package(getopt CONFIG REQUIRED)
+find_package(imgui CONFIG REQUIRED)
 find_package(basisu CONFIG REQUIRED)
 find_package(mikktspace CONFIG REQUIRED)
 find_package(glslang CONFIG REQUIRED)
@@ -868,6 +870,7 @@ find_package(civetweb CONFIG REQUIRED)
 find_package(spirv_cross_core CONFIG REQUIRED)
 find_package(spirv_cross_glsl CONFIG REQUIRED)
 find_package(spirv_cross_msl CONFIG REQUIRED)
+find_package(SDL2 CONFIG REQUIRED)
 # 1>    target_link_libraries(main PRIVATE spirv-cross-core)
 # 1>    target_link_libraries(main PRIVATE spirv-cross-glsl)
 # 1>    target_link_libraries(main PRIVATE civetweb::civetweb civetweb::civetweb-cpp)

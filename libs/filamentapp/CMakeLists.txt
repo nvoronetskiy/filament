@@ -43,32 +43,31 @@ set(SRCS
 if (FILAMENT_SUPPORTS_VULKAN)
     list(APPEND SRCS src/VulkanPlatformHelper.cpp)
 endif()
-
+ 
 set(LIBS
-        assimp
+        assimp::assimp
         camutils
         filagui
         filamat
         filament
         filament-iblprefilter
         geometry
-        getopt
+        getopt::getopt_static
         image
         imageio
-        imgui
+        imgui::imgui
         ktxreader
         math
-        sdl2
-        stb
+        $<IF:$<TARGET_EXISTS:SDL2::SDL2>,SDL2::SDL2,SDL2::SDL2-static>
         utils
-)
+)  
 
 set(MATERIAL_SRCS
         materials/aiDefaultMat.mat
         materials/aiDefaultTrans.mat
         materials/depthVisualizer.mat
         materials/transparentColor.mat
-)
+) 
 
 if (APPLE)
     list(APPEND SRCS src/NativeWindowHelperCocoa.mm)
@@ -88,7 +87,7 @@ if (WIN32)
         list(APPEND SRCS src/VulkanPlatformHelperWindows.cpp)
     endif()
 
-    list(APPEND LIBS sdl2main)
+    list(APPEND LIBS $<TARGET_NAME_IF_EXISTS:SDL2::SDL2main>)
 endif()
 
 if (ANDROID)
@@ -168,6 +167,7 @@ target_link_libraries(${TARGET} PUBLIC ${LIBS} filamentapp-resources)
 target_include_directories(${TARGET} PUBLIC ${PUBLIC_HDR_DIR})
 set_target_properties(${TARGET} PROPERTIES FOLDER Libs)
 target_include_directories(${TARGET} PRIVATE ${GENERATION_ROOT})
+target_include_directories(${TARGET} PRIVATE ${Stb_INCLUDE_DIR})
 
 # ==================================================================================================
 # Compiler flags

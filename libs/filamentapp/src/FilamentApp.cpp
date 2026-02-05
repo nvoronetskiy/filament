@@ -213,13 +213,13 @@ void FilamentApp::run(const Config& config, SetupCallback setupCallback,
             SDL_GetWindowWMInfo(window->getSDLWindow(), &wmInfo);
             ImGui::GetMainViewport()->PlatformHandleRaw = wmInfo.info.win.window;
         #endif
-        io.SetClipboardTextFn = [](void*, const char* text) {
-            SDL_SetClipboardText(text);
-        };
-        io.GetClipboardTextFn = [](void*) -> const char* {
-            return SDL_GetClipboardText();
-        };
-        io.ClipboardUserData = nullptr;
+        //io.SetClipboardTextFn = [](void*, const char* text) {
+        //    SDL_SetClipboardText(text);
+        //};
+        //io.GetClipboardTextFn = [](void*) -> const char* {
+        //    return SDL_GetClipboardText();
+        //};
+        //io.ClipboardUserData = nullptr;
     }
 
     bool mousePressed[3] = { false };
