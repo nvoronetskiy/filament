@@ -16,15 +16,29 @@
 #ifndef TNT_FILAMENT_MATERIALDEFINITION_H
 #define TNT_FILAMENT_MATERIALDEFINITION_H
 
-#include <private/filament/Variant.h>
+#include "DynamicSpecConstKey.h"
+#include "ProgramSpecialization.h"
+
+#include "ds/DescriptorSetLayout.h"
+
 #include <private/filament/BufferInterfaceBlock.h>
+#include <private/filament/ConstantInfo.h>
+#include <private/filament/EngineEnums.h>
 #include <private/filament/SamplerInterfaceBlock.h>
 #include <private/filament/SubpassInfo.h>
-#include <private/filament/ConstantInfo.h>
+#include <private/filament/Variant.h>
 
-#include <ds/DescriptorSetLayout.h>
+#include <filament/MaterialEnums.h>
 
+#include <backend/DriverApiForward.h>
+#include <backend/DriverEnums.h>
 #include <backend/Program.h>
+
+#include <utils/compiler.h>
+
+#include <tsl/robin_set.h>
+
+#include <mutex>
 
 namespace filament {
 
@@ -54,12 +68,148 @@ struct MaterialDefinition {
     // Free GPU resources owned by this MaterialDefinition.
     void terminate(FEngine& engine);
 
+    // Creates the program for the material's given variant at the backend level. This function
+    // unconditionally compiles the program, ignoring the cache.
+    backend::Handle<backend::HwProgram> compileProgram(FEngine& engine,
+            MaterialParser const& parser, ProgramSpecialization const& specialization,
+            backend::CompilerPriorityQueue priorityQueue) const noexcept;
+
+    // Returns a compiled program. It first consults MaterialCache, and only calls compileProgram()
+    // when there is a cache miss.
+    //
+    // Must be called outside of backend render pass.
+    // Must be called before Material::getProgram().
+    backend::Handle<backend::HwProgram> prepareProgram(FEngine& engine, backend::DriverApi& driver,
+            MaterialParser const& parser, ProgramSpecialization const& specialization,
+            backend::CompilerPriorityQueue priorityQueue) const;
+
+    void acquirePrograms(FEngine& engine,
+            utils::Slice<backend::Handle<backend::HwProgram>> programCache,
+            MaterialParser const& parser,
+            utils::Slice<const backend::Program::SpecializationConstant> specializationConstants,
+            bool isDefaultMaterial) const;
+
+    void releasePrograms(FEngine& engine,
+            utils::Slice<backend::Handle<backend::HwProgram>> programCache,
+            MaterialParser const& parser,
+            utils::Slice<const backend::Program::SpecializationConstant> specializationConstants,
+            bool isDefaultMaterial) const;
+
     MaterialParser const& getMaterialParser() const noexcept { return *mMaterialParser; }
 
+    utils::Slice<const Variant> getVariants() const noexcept;
+    utils::Slice<const Variant> getDepthVariants() const noexcept;
+
+    // Checks whether a given combination of Variant and DynamicSpecConstKey produces a valid and
+    // compiled shader program for this material under the specified shader model and platform
+    // capabilities.
+    bool isValidProgram(Variant const variant, DynamicSpecConstKey const specKey,
+            backend::ShaderModel const sm, bool isStereoSupported) const noexcept;
+
+    // Checks that `variant` belongs to this material domain's key space.
+    //
+    // Only MaterialDomain::SURFACE interprets the variant key as a bitfield of surface variant
+    // bits; the other domains use a plain index (e.g. PostProcessVariant) drawn from a much
+    // smaller space. Passing a variant from the wrong domain makes every Variant predicate
+    // silently meaningless, so this is the precondition to assert wherever the two meet.
+    bool isVariantValidForDomain(Variant const variant) const noexcept {
+        switch (materialDomain) {
+            case MaterialDomain::SURFACE:
+                return variant.key < VARIANT_COUNT;
+            case MaterialDomain::POST_PROCESS:
+                return variant.key < POST_PROCESS_VARIANT_COUNT;
+            case MaterialDomain::COMPUTE:
+                return variant.key == 0;
+            default:
+                return false;
+        }
+    }
+
+    // Domain-aware variant predicates.
+    //
+    // The Variant:: predicates all encode MaterialDomain::SURFACE semantics; evaluating them on a
+    // variant from another domain yields a silently meaningless answer (e.g. the post-process key
+    // 1 has the STE bit set, so Variant::isStereoVariant() reports it as a stereo variant). Prefer
+    // these accessors over calling Variant:: directly: they resolve to the surface semantics only
+    // when this material actually has them, and are inert otherwise.
+    bool hasSurfaceVariants() const noexcept {
+        return materialDomain == MaterialDomain::SURFACE;
+    }
+
+    bool isValidDepthVariant(Variant const variant) const noexcept {
+        return hasSurfaceVariants() && Variant::isValidDepthVariant(variant);
+    }
+
+    bool isSSRVariant(Variant const variant) const noexcept {
+        return hasSurfaceVariants() && Variant::isSSRVariant(variant);
+    }
+
+    bool isStereoVariant(Variant const variant) const noexcept {
+        return hasSurfaceVariants() && Variant::isStereoVariant(variant);
+    }
+
+    bool isShadowSampler2DVariant(Variant const variant) const noexcept {
+        return hasSurfaceVariants() && Variant::isShadowSampler2DVariant(variant);
+    }
+
+    bool isDepthMomentsVariant(Variant const variant) const noexcept {
+        return hasSurfaceVariants() && Variant::isDepthMomentsVariant(variant);
+    }
+
+    bool isSharedVariant(Variant const variant, bool const isDefaultMaterial) const noexcept {
+        // The default material explicitly filters VSM variants to reduce binary size, so it cannot
+        // provide the MNT | DEP variant as a shared program.
+        return !isDefaultMaterial && !hasCustomDepthShader &&
+               isValidDepthVariant(variant) &&
+               !isDepthMomentsVariant(variant);
+    }
+
+    bool isMotionVectorsVariant(Variant const variant) const noexcept {
+        return hasSurfaceVariants() && Variant::isMotionVectorsVariant(variant);
+    }
+
+    // The user variant filter mask clears surface variant bits, so it must not be applied to a
+    // key that isn't a surface variant bitfield -- doing so silently maps valid variants of the
+    // other domains onto a different key.
+    Variant filterUserVariant(Variant const variant,
+            UserVariantFilterMask const filterMask) const noexcept {
+        return hasSurfaceVariants() ? Variant::filterUserVariant(variant, filterMask) : variant;
+    }
+
+    // Materials compiled with variantFilter: [fog] have no fog code at all.
+    bool isFogSupported() const noexcept {
+        return !(variantFilterMask & UserVariantFilterMask(UserVariantFilterBit::FOG));
+    }
+
+    // Material-aware version of DynamicSpecConstKey::filterProgramSpecKey(): on top of the
+    // generic variant/domain/lighting rules, it applies this material's compile-time
+    // restrictions (currently: no fog code when compiled with variantFilter: [fog]).
+    // Prefer this over the DynamicSpecConstKey version whenever a material is available.
+    // The result always passes the specKey checks of isValidProgram().
+    DynamicSpecConstKey filterProgramSpecKey(Variant const variant,
+            DynamicSpecConstKey specKey) const noexcept {
+        specKey = DynamicSpecConstKey::filterProgramSpecKey(
+                variant, specKey, materialDomain, isVariantLit);
+        // Without fog code, the fog specialization would be a redundant program.
+        if (UTILS_UNLIKELY(!isFogSupported())) {
+            specKey.setFog(false);
+        }
+        return specKey;
+    }
+
+    backend::DescriptorSetLayout const& getPerViewDescriptorSetLayoutDescription(
+            Variant const variant, bool useS2dDescriptorSetLayout) const noexcept;
+
+    // Keep track of the definitions of the descriptor set layouts, as these
+    // may be used by some backends in parallel compilation of programs.
+    backend::DescriptorSetLayout perViewDescriptorSetLayoutPcfDescription;
+    backend::DescriptorSetLayout perViewDescriptorSetLayoutS2dDescription;
+    backend::DescriptorSetLayout descriptorSetLayoutDescription;
+
     // try to order by frequency of use
-    DescriptorSetLayout perViewDescriptorSetLayout;
-    DescriptorSetLayout perViewDescriptorSetLayoutVsm;
-    DescriptorSetLayout descriptorSetLayout;
+    filament::DescriptorSetLayout perViewDescriptorSetLayoutPcf;
+    filament::DescriptorSetLayout perViewDescriptorSetLayoutS2d;
+    filament::DescriptorSetLayout descriptorSetLayout;
     backend::Program::DescriptorSetInfo programDescriptorBindings;
 
     backend::RasterState rasterState;
@@ -91,10 +241,12 @@ struct MaterialDefinition {
     bool hasShadowMultiplier = false;
     bool hasCustomDepthShader = false;
     bool specularAntiAliasing = false;
+    bool instanced = false;
 
     SamplerInterfaceBlock samplerInterfaceBlock;
     BufferInterfaceBlock uniformInterfaceBlock;
     SubpassInfo subpassInfo;
+    tsl::robin_set<std::string_view> parameterNames;
 
     BindingUniformInfoContainer bindingUniformInfo;
     AttributeInfoContainer attributeInfo;
@@ -112,7 +264,12 @@ struct MaterialDefinition {
             pushConstants;
 
     utils::CString name;
-    uint64_t cacheId = 0;
+
+    utils::CString const& getSource() const noexcept;
+
+    // Keys the program cache. Ids are never reused, so a stale program entry can't match a new
+    // definition. Reloading the same content after its definition is freed gets a new id.
+    uint64_t const uniqueId;
 
 private:
     friend class MaterialCache;
@@ -120,18 +277,34 @@ private:
 
     static std::unique_ptr<MaterialParser> createParser(backend::Backend const backend,
             utils::FixedCapacityVector<backend::ShaderLanguage> languages,
-            const void* UTILS_NONNULL data, size_t size);
+            const void* UTILS_NONNULL data, size_t size, bool copyPayload = true);
 
     static std::unique_ptr<MaterialDefinition> create(FEngine& engine,
             std::unique_ptr<MaterialParser> parser);
 
+    // Returns false if this material uses more textures or samplers than the current device
+    // supports in a shader stage. This depends on the backend (e.g. the cost of an external
+    // sampler) and on the device, so it can't be validated when the material is compiled.
+    // Only called when the material.check_device_sampler_limits feature flag is set.
+    bool checkSamplerLimits(FEngine& engine) const noexcept;
+
     void processMain();
+    void processParameterNames();
     void processBlendingMode();
     void processSpecializationConstants(FEngine& engine);
     void processPushConstants();
     void processDescriptorSets(FEngine& engine);
 
+    backend::Program getSurfaceProgram(FEngine& engine, MaterialParser const& parser,
+            ProgramSpecialization const& specialization) const noexcept;
+
+    backend::Program getProgramWithVariants(FEngine const& engine, MaterialParser const& parser,
+            ProgramSpecialization const& specialization, Variant vertexVariant,
+            Variant fragmentVariant) const;
+
     std::unique_ptr<MaterialParser> mMaterialParser;
+    mutable std::once_flag mSourceOnce;
+    mutable utils::CString mSource;
 };
 
 } // namespace filament

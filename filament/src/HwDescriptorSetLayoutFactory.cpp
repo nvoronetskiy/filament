@@ -16,12 +16,13 @@
 
 #include "HwDescriptorSetLayoutFactory.h"
 
+#include <private/backend/DriverApi.h>
+
 #include <backend/DriverApiForward.h>
 #include <backend/DriverEnums.h>
 #include <backend/Handle.h>
 
-#include <private/backend/DriverApi.h>
-
+#include <utils/algorithm.h>
 #include <utils/compiler.h>
 #include <utils/debug.h>
 #include <utils/Hash.h>
@@ -40,17 +41,17 @@ using namespace backend;
 
 size_t HwDescriptorSetLayoutFactory::Parameters::hash() const noexcept {
     return hash::murmurSlow(
-            reinterpret_cast<uint8_t const *>(dsl.bindings.data()),
-            dsl.bindings.size() * sizeof(DescriptorSetLayoutBinding),
+            reinterpret_cast<uint8_t const *>(dsl.descriptors.data()),
+            dsl.descriptors.size() * sizeof(DescriptorSetLayoutDescriptor),
             42);
 }
 
 bool operator==(HwDescriptorSetLayoutFactory::Parameters const& lhs,
         HwDescriptorSetLayoutFactory::Parameters const& rhs) noexcept {
-    return (lhs.dsl.bindings.size() == rhs.dsl.bindings.size()) &&
+    return (lhs.dsl.descriptors.size() == rhs.dsl.descriptors.size()) &&
            std::equal(
-                   lhs.dsl.bindings.begin(), lhs.dsl.bindings.end(),
-                   rhs.dsl.bindings.begin());
+                   lhs.dsl.descriptors.begin(), lhs.dsl.descriptors.end(),
+                   rhs.dsl.descriptors.begin());
 }
 
 // ------------------------------------------------------------------------------------------------
@@ -70,8 +71,8 @@ void HwDescriptorSetLayoutFactory::terminate(DriverApi&) noexcept {
 auto HwDescriptorSetLayoutFactory::create(DriverApi& driver,
         DescriptorSetLayout dsl) noexcept -> Handle {
 
-    std::sort(dsl.bindings.begin(), dsl.bindings.end(),
-            [](auto&& lhs, auto&& rhs) {
+    utils::smallArraySort(dsl.descriptors.begin(), dsl.descriptors.end(),
+            [](auto const& lhs, auto const& rhs) noexcept {
         return lhs.binding < rhs.binding;
     });
 
@@ -82,18 +83,18 @@ auto HwDescriptorSetLayoutFactory::create(DriverApi& driver,
     // the common case is that we've never seen it (i.e.: no reuse)
     if (UTILS_LIKELY(pos == mBimap.end())) {
         auto handle = driver.createDescriptorSetLayout(std::move(dsl));
-        mBimap.insert(key, { handle });
+        mBimap.insert(key, { handle.getId() });
         return handle;
     }
 
     ++(pos->first.pKey->refs);
 
-    return pos->second.handle;
+    return Handle(pos->second.id);
 }
 
 void HwDescriptorSetLayoutFactory::destroy(DriverApi& driver, Handle handle) noexcept {
     // look for this handle in our map
-    auto pos = mBimap.findValue(Value{ handle });
+    auto pos = mBimap.findValue(Value{ handle.getId() });
     if (--pos->second.pKey->refs == 0) {
         mBimap.erase(pos);
         driver.destroyDescriptorSetLayout(handle);

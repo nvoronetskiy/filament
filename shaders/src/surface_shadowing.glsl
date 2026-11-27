@@ -12,13 +12,15 @@
  */
 
 highp vec4 computeLightSpacePosition(highp vec3 p, const highp vec3 n,
-        const highp vec3 dir, const float b, highp_mat4 lightFromWorldMatrix) {
+        const highp vec3 dir, const highp float b, highp_mat4 lightFromWorldMatrix) {
 
-#if !defined(VARIANT_HAS_VSM)
+    // FIXME: it's unfortunatelly illegal to use defined(HAS_VSM_VARIANT) here because it only means
+    //   "sampler2DArray" in the STANDARD variants, it doesn't actually mean "moments".
+    //   Beause of that the normal bias calculation is performed with a bias of 0.
+
     highp float cosTheta = saturate(dot(n, dir));
     highp float sinTheta = sqrt(1.0 - cosTheta * cosTheta);
     p += n * (sinTheta * b);
-#endif
 
     return mulMat4x4Float3(lightFromWorldMatrix, p);
 }

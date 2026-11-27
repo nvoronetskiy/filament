@@ -1,0 +1,49 @@
+@PACKAGE_INIT@
+
+include(CMakeFindDependencyMacro)
+
+find_dependency(assimp CONFIG)
+find_dependency(basisu CONFIG)
+find_dependency(civetweb CONFIG)
+find_dependency(draco CONFIG)
+find_dependency(imgui CONFIG)
+find_dependency(meshoptimizer CONFIG)
+find_dependency(mikktspace CONFIG)
+find_dependency(PNG)
+find_dependency(SDL2 CONFIG)
+find_dependency(Stb)
+find_dependency(tinyexr CONFIG)
+find_dependency(tsl-robin-map CONFIG)
+find_dependency(zstd CONFIG)
+
+if(@UNOFFICIAL_FILAMENT_WITH_FILAMAT@)
+    find_dependency(glslang CONFIG)
+    find_dependency(spirv_cross_core CONFIG)
+    find_dependency(spirv_cross_glsl CONFIG)
+    find_dependency(spirv_cross_msl CONFIG)
+    find_dependency(SPIRV-Tools CONFIG)
+    find_dependency(SPIRV-Tools-opt CONFIG)
+endif()
+
+if(@UNOFFICIAL_FILAMENT_WITH_VULKAN@)
+    find_dependency(SPIRV-Headers CONFIG)
+    find_dependency(VulkanMemoryAllocator CONFIG)
+endif()
+
+if(@UNOFFICIAL_FILAMENT_WITH_GETOPT@)
+    find_dependency(getopt CONFIG)
+endif()
+
+if(@UNOFFICIAL_FILAMENT_WITH_ABSEIL@)
+    find_dependency(absl CONFIG)
+endif()
+
+if(@UNOFFICIAL_FILAMENT_WITH_WEBP@)
+    find_dependency(WebP CONFIG)
+endif()
+
+if(@UNOFFICIAL_FILAMENT_WITH_THREADS@)
+    find_dependency(Threads)
+endif()
+
+include("${CMAKE_CURRENT_LIST_DIR}/unofficial-filamentTargets.cmake")

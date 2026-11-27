@@ -8,22 +8,55 @@ cmake_minimum_required(VERSION 3.22.1)
 # both release and debug).
 
 # ==================================================================================================
+# Unsupported environment
+# ==================================================================================================
+
+# Filament does not support MSYS2-based environment on Windows. See issue #9968.
+if(DEFINED ENV{MSYSTEM})
+    message(FATAL_ERROR
+        "MSYS2 Subsystem detected($ENV{MSYSTEM}). "
+        "Filament does not support MSYS2-based environment on Windows.")
+endif()
+
+# ==================================================================================================
 # Toolchain configuration
 # ==================================================================================================
+# On iOS, the deployment target is set inside third_party/clang/ios.cmake
 if (APPLE AND NOT IOS)
     # This must be set before project() is called
-    set(CMAKE_OSX_DEPLOYMENT_TARGET 10.15 CACHE STRING "")
+    set(CMAKE_OSX_DEPLOYMENT_TARGET 11.0 CACHE STRING "")
 endif()
 
 # ==================================================================================================
 # Project declaration
 # ==================================================================================================
-project(TNT)
+set(EXTRA_LANGS)
+
+# This is only needed for the webgpu on MacOS build.
+if (APPLE AND NOT IOS)
+    set(EXTRA_LANGS OBJC OBJCXX)
+endif()
+
+project(TNT C CXX ${EXTRA_LANGS})
 
 # ==================================================================================================
 # Options
 # ==================================================================================================
 option(FILAMENT_USE_EXTERNAL_GLES3 "Experimental: Compile Filament against OpenGL ES 3" OFF)
+
+# Note: If you intend to use the JNI library (Android/Java build), you need to have
+# exceptions enabled (the default). If you are using Filament on Android as a pure
+# native library and want to save space, you can disable them.
+# We disable exceptions on iOS by default. This fixes an availability error we see when using
+# std::visit and std::get, which are not supported on iOS 11.0 when exceptions are enabled.
+if (IOS)
+    set(FILAMENT_ENABLE_EXCEPTIONS_DEFAULT OFF)
+else()
+    set(FILAMENT_ENABLE_EXCEPTIONS_DEFAULT ON)
+endif()
+option(FILAMENT_ENABLE_EXCEPTIONS "Enable C++ exceptions" ${FILAMENT_ENABLE_EXCEPTIONS_DEFAULT})
+
+option(FILAMENT_ENABLE_RTTI "Enable C++ RTTI" OFF)
 
 option(FILAMENT_ENABLE_LTO "Enable link-time optimizations if supported by the compiler" OFF)
 option(FILAMENT_SKIP_SAMPLES "Don't build samples" OFF)
@@ -46,8 +79,6 @@ option(FILAMENT_ENABLE_TSAN "Enable Thread Sanitizer" OFF)
 
 option(FILAMENT_ENABLE_COVERAGE "Enable LLVM code coverage" OFF)
 
-option(FILAMENT_ENABLE_FEATURE_LEVEL_0 "Enable Feature Level 0" ON)
-
 option(FILAMENT_ENABLE_MULTIVIEW "Enable multiview for Filament" OFF)
 
 option(FILAMENT_SUPPORTS_OSMESA "Enable OSMesa (headless GL context) for Filament" OFF)
@@ -63,6 +94,12 @@ option(FILAMENT_SUPPORTS_WEBP_TEXTURES "Enable webp texture support for Filament
 # This is to disable GTAO for the short-term while we investigate a way to better manage size increases.
 # On the regular filament build (where size is of less concern), we enable GTAO by default.
 option(FILAMENT_DISABLE_GTAO "Disable GTAO" OFF)
+
+option(FILAMENT_SUPPORTS_MOTION_VECTORS "Enable motion vectors support" ON)
+
+option(FILAMENT_BUILD_TESTING "Build tests" ON)
+
+option(FILAMENT_DEBUG_MUTEX "Enable utils::Mutex lock order and deadlock debugging" OFF)
 
 set(FILAMENT_NDK_VERSION "" CACHE STRING
     "Android NDK version or version prefix to be used when building for Android."
@@ -88,6 +125,10 @@ set(FILAMENT_METAL_HANDLE_ARENA_SIZE_IN_MB "8" CACHE STRING
     "Size of the Metal handle arena, default 8."
 )
 
+set(FILAMENT_VULKAN_HANDLE_ARENA_SIZE_IN_MB "8" CACHE STRING
+    "Size of the Vulkan handle arena, default 8."
+)
+
 set(FILAMENT_BACKEND_DEBUG_FLAG "" CACHE STRING
     "A debug flag meant for enabling/disabling backend debugging paths"
 )
@@ -99,6 +140,24 @@ set(FILAMENT_OSMESA_PATH "" CACHE STRING
 # Enable exceptions by default in spirv-cross.
 set(SPIRV_CROSS_EXCEPTIONS_TO_ASSERTIONS OFF)
 
+if (NOT FILAMENT_ENABLE_EXCEPTIONS)
+    add_compile_options(-fno-exceptions)
+    set(SPIRV_CROSS_EXCEPTIONS_TO_ASSERTIONS ON)
+endif()
+
+# With WASM, we disable RTTI because we pass emscripten::val back and forth
+# between C++ and JavaScript in order to efficiently access typed arrays, which are unbound.
+# NOTE: This is not documented in emscripten so we should consider a different approach.
+if (NOT FILAMENT_ENABLE_RTTI OR WASM)
+    if (NOT MSVC)
+        add_compile_options(-fno-rtti)
+    endif()
+endif()
+
+if (FILAMENT_DEBUG_MUTEX)
+    add_compile_definitions(FILAMENT_DEBUG_MUTEX)
+endif()
+
 # ==================================================================================================
 # CMake policies
 # ==================================================================================================
@@ -109,11 +168,37 @@ endif()
 # ==================================================================================================
 # Support for ccache
 # ==================================================================================================
-find_program(CCACHE_PROGRAM ccache)
+if (NOT "$ENV{CCACHE_DISABLE}")
+    find_program(CCACHE_PROGRAM ccache)
+endif()
 if (CCACHE_PROGRAM)
     if (WIN32)
-        set(CMAKE_C_COMPILER_LAUNCHER   "${CCACHE_PROGRAM}")
-        set(CMAKE_CXX_COMPILER_LAUNCHER "${CCACHE_PROGRAM}")
+        # Embed debug info in .obj files (/Z7) for subprojects that enable CMP0141 (e.g. abseil),
+        # since shared .pdb generation (/Zi) is unsupported by ccache.
+        set(CMAKE_MSVC_DEBUG_INFORMATION_FORMAT "Embedded")
+        if (CMAKE_GENERATOR MATCHES "Visual Studio")
+            # If ccache was installed via Chocolatey, CCACHE_PROGRAM may point to the shimgen
+            # wrapper in chocolatey/bin, which fails when copied to another directory because it
+            # resolves a relative path (../lib/ccache/tools/...) from its own location. Resolve the
+            # real ccache.exe binary before copying it to cl.exe.
+            get_filename_component(CCACHE_BIN_DIR "${CCACHE_PROGRAM}" DIRECTORY)
+            file(GLOB CHOCO_CCACHE_PROGRAMS "${CCACHE_BIN_DIR}/../lib/ccache/tools/*/ccache.exe")
+            if (CHOCO_CCACHE_PROGRAMS)
+                list(GET CHOCO_CCACHE_PROGRAMS 0 CCACHE_PROGRAM)
+            endif()
+            file(COPY_FILE "${CCACHE_PROGRAM}" "${CMAKE_CURRENT_BINARY_DIR}/cl.exe" ONLY_IF_DIFFERENT)
+            list(APPEND CMAKE_VS_GLOBALS
+                "CLToolExe=cl.exe"
+                "CLToolPath=${CMAKE_CURRENT_BINARY_DIR}"
+                "TrackFileAccess=false"
+                "UseMultiToolTask=true"
+                "EnforceProcessCountAcrossBuilds=true"
+            )
+            list(REMOVE_DUPLICATES CMAKE_VS_GLOBALS)
+        else()
+            set(CMAKE_C_COMPILER_LAUNCHER   "${CCACHE_PROGRAM}")
+            set(CMAKE_CXX_COMPILER_LAUNCHER "${CCACHE_PROGRAM}")
+        endif()
     else()
         set(C_LAUNCHER   "${CCACHE_PROGRAM}")
         set(CXX_LAUNCHER "${CCACHE_PROGRAM}")
@@ -146,7 +231,7 @@ set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 # ==================================================================================================
 # OS specific
 # ==================================================================================================
-if (UNIX AND NOT APPLE AND NOT ANDROID AND NOT WEBGL)
+if (UNIX AND NOT APPLE AND NOT ANDROID AND NOT WASM)
     set(LINUX TRUE)
 else()
     # since cmake 3.25 LINUX is automatically set based on CMAKE_SYSTEM_NAME, which the android
@@ -158,7 +243,7 @@ if (NOT FILAMENT_OSMESA_PATH STREQUAL "")
     if (NOT EXISTS ${FILAMENT_OSMESA_PATH}/)
         message(FATAL_ERROR "Cannot find specified OSMesa build directory: ${FILAMENT_OSMESA_PATH}")
     endif()
-    set(FILAMENT_SUPPORTS_OSMESA TRUE)
+    set(FILAMENT_SUPPORTS_OSMESA TRUE CACHE BOOL "Enable OSMesa (headless GL context) for Filament" FORCE)
 endif()
 
 if (LINUX)
@@ -187,15 +272,18 @@ if (LINUX)
     endif()
 endif()
 
-if (ANDROID OR WEBGL OR IOS OR FILAMENT_LINUX_IS_MOBILE)
+if (ANDROID OR WASM OR IOS OR FILAMENT_LINUX_IS_MOBILE)
     set(IS_MOBILE_TARGET TRUE)
 endif()
 
 if (ANDROID)
     add_definitions(-D__ANDROID_UNAVAILABLE_SYMBOLS_ARE_WEAK__)
+    if (FILAMENT_ANDROID_PLATFORM_API_LEVEL)
+        add_definitions(-DFILAMENT_ANDROID_PLATFORM_API_LEVEL=${FILAMENT_ANDROID_PLATFORM_API_LEVEL})
+    endif()
 endif()
 
-if (NOT ANDROID AND NOT WEBGL AND NOT IOS AND NOT FILAMENT_LINUX_IS_MOBILE)
+if (NOT ANDROID AND NOT WASM AND NOT IOS AND NOT FILAMENT_LINUX_IS_MOBILE)
     set(IS_HOST_PLATFORM TRUE)
 endif()
 
@@ -232,14 +320,16 @@ if (WIN32)
         )
     endif()
 
-    # TODO: Figure out why pdb generation messes with incremental compilaton.
+    # TODO: Figure out why pdb generation messes with incremental compilation.
     # IN RELEASE_WITH_DEBUG_INFO, generate debug info in .obj, no in pdb.
     set(CMAKE_CXX_FLAGS_RELWITHDEBINFO "${CMAKE_CXX_FLAGS_RELWITHDEBINFO} /Z7")
     set(CMAKE_C_FLAGS_RELWITHDEBINFO "${CMAKE_C_FLAGS_RELWITHDEBINFO} /Z7")
 
-    # In RELEASE, also generate PDBs.
-    set(CMAKE_CXX_FLAGS_RELEASE "${CMAKE_CXX_FLAGS_RELEASE} /Zi")
-    set(CMAKE_C_FLAGS_RELEASE "${CMAKE_C_FLAGS_RELEASE} /Zi")
+    if (NOT CCACHE_PROGRAM)
+        # In RELEASE, also generate PDBs, except when ccache is enabled as /Zi is unsupported.
+        set(CMAKE_CXX_FLAGS_RELEASE "${CMAKE_CXX_FLAGS_RELEASE} /Zi")
+        set(CMAKE_C_FLAGS_RELEASE "${CMAKE_C_FLAGS_RELEASE} /Zi")
+    endif()
 
     # In DEBUG, avoid generating a PDB file which seems to mess with incremental compilation.
     # Instead generate debug info directly inside obj files.
@@ -252,7 +342,7 @@ if (WIN32)
             CMAKE_SHARED_LINKER_FLAGS_DEBUG
             CMAKE_EXE_LINKER_FLAGS_DEBUG
             CMAKE_MODULE_LINKER_FLAGS_DEBUG
-            )
+        )
         foreach(LinkerFlag ${LinkerFlags})
             # The /debug flag outputs .pdb files, which we don't need on CI.
             string(REPLACE "/debug" "" ${LinkerFlag} ${${LinkerFlag}})
@@ -323,17 +413,30 @@ endif()
 if (FILAMENT_ENABLE_LTO)
     include(CheckIPOSupported)
 
-    check_ipo_supported(RESULT IPO_SUPPORT)
+    check_ipo_supported(RESULT IPO_SUPPORT OUTPUT IPO_ERROR)
 
     if (IPO_SUPPORT)
-        message(STATUS "LTO support is enabled")
+        message(STATUS "IPO / LTO is enabled")
         set(CMAKE_INTERPROCEDURAL_OPTIMIZATION TRUE)
+    else()
+        message(WARNING "IPO / LTO is not supported by this architecture: ${IPO_ERROR}")
     endif()
 endif()
 
 # ==================================================================================================
 # General compiler flags
 # ==================================================================================================
+
+# This is only needed for the webgpu on MacOS build.
+# Don't enable for iOS because we need to support ios min target 11.0
+if (APPLE AND NOT IOS)
+    set(CMAKE_OBJCXX_STANDARD 20)
+    set(CMAKE_OBJCXX_STANDARD_REQUIRED ON)
+endif()
+
+set(CMAKE_CXX_STANDARD 20)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+
 set(CXX_STANDARD "-std=c++20")
 if (WIN32)
     set(CXX_STANDARD "/std:c++20")
@@ -346,10 +449,11 @@ else()
     if(FILAMENT_USING_GCC)
       set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} ${CXX_STANDARD} -Wno-changes-meaning -Wno-return-type -Wno-attributes -Wno-unknown-pragmas -Wno-class-memaccess -Wno-multichar -Wno-deprecated-declarations -Wno-subobject-linkage -Wno-invalid-constexpr")
     else()
-      set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} ${CXX_STANDARD} -fstrict-aliasing -Wno-unknown-pragmas -Wno-unused-function -Wno-deprecated-declarations")
+      set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} ${CXX_STANDARD} -fstrict-aliasing -Wno-unknown-pragmas -Wno-unused-function -Wno-deprecated-declarations -D_LIBCPP_ENABLE_THREAD_SAFETY_ANNOTATIONS")
     endif()
     if (APPLE)
         set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} -Wno-nullability-extension")
+        set(CMAKE_OBJCXX_FLAGS "${CMAKE_CXX_FLAGS}")
     endif()
 endif()
 
@@ -367,14 +471,24 @@ endif()
 
 if (LINUX)
     option(USE_STATIC_LIBCXX "Link against the static runtime libraries." ON)
+
+    # Add this step to support both glibc-based Linux distributions (e.g., Ubuntu, Debian)
+    # and musl-based distributions (e.g., Alpine).
+    include(CheckSymbolExists)
+    check_symbol_exists(__GLIBC__ "features.h" CLANG_WITH_GLIBC)
+
     if (${USE_STATIC_LIBCXX})
         if (FILAMENT_USING_GCC)
             link_libraries("-static-libgcc -static-libstdc++")
-        else ()
+        elseif (CLANG_WITH_GLIBC)
             set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} -stdlib=libc++")
             link_libraries("-static-libgcc -static-libstdc++")
             link_libraries(libc++.a)
             link_libraries(libc++abi.a)
+        else()
+            set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} -stdlib=libc++ -static")
+            link_libraries("-lc++")
+            link_libraries("-lc++abi")
         endif()
     endif()
 
@@ -386,11 +500,6 @@ endif()
 
 if (ANDROID)
     set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} -fPIC -Werror=unguarded-availability")
-endif()
-
-if (CYGWIN)
-    set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} -fno-exceptions -fno-rtti")
-    set(SPIRV_CROSS_EXCEPTIONS_TO_ASSERTIONS ON)
 endif()
 
 if (MSVC)
@@ -424,33 +533,13 @@ if (NOT MSVC)
     set(CMAKE_CXX_FLAGS_RELEASE "${CMAKE_CXX_FLAGS_RELEASE} -ffunction-sections -fdata-sections")
 endif()
 
-# On Android RELEASE builds, we disable exceptions and RTTI to save some space (about 75 KiB
-# saved by -fno-exception and 10 KiB saved by -fno-rtti).
-if (ANDROID OR IOS OR WEBGL)
-    set(CMAKE_CXX_FLAGS_RELEASE "${CMAKE_CXX_FLAGS_RELEASE} -fno-exceptions -fno-rtti")
-    set(SPIRV_CROSS_EXCEPTIONS_TO_ASSERTIONS ON)
-
-    if (ANDROID OR WEBGL)
-        # Omitting unwind info prevents the generation of readable stack traces in crash reports on iOS
-        set(CMAKE_CXX_FLAGS_RELEASE "${CMAKE_CXX_FLAGS_RELEASE} -fno-unwind-tables -fno-asynchronous-unwind-tables")
-    endif()
+if (ANDROID OR WASM)
+    # On Android and WASM RELEASE builds, we omit unwind info to save space.
+    # (We keep unwind info on iOS to allow readable stack traces in crash reports.)
+    set(CMAKE_CXX_FLAGS_RELEASE "${CMAKE_CXX_FLAGS_RELEASE} -fno-unwind-tables -fno-asynchronous-unwind-tables")
 endif()
 
-# Turn off exceptions on iOS debug as well. This fixes an availability error we see when using
-# std::visit, which is not supported on iOS 11.0 when exceptions are enabled.
-if (IOS)
-    set(CMAKE_CXX_FLAGS_DEBUG "${CMAKE_CXX_FLAGS_DEBUG} -fno-exceptions")
-    set(SPIRV_CROSS_EXCEPTIONS_TO_ASSERTIONS ON)
-endif()
-
-# With WebGL, we disable RTTI even for debug builds because we pass emscripten::val back and forth
-# between C++ and JavaScript in order to efficiently access typed arrays, which are unbound.
-# NOTE: This is not documented in emscripten so we should consider a different approach.
-if (WEBGL)
-    set(CMAKE_CXX_FLAGS_DEBUG "${CMAKE_CXX_FLAGS_DEBUG} -fno-rtti")
-endif()
-
-if (WEBGL_PTHREADS)
+if (WASM_PTHREADS)
     set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} -pthread")
 endif()
 
@@ -458,7 +547,7 @@ endif()
 # Debug compiler flags
 # ==================================================================================================
 if (FILAMENT_ENABLE_ASAN_UBSAN)
-   set(EXTRA_SANITIZE_OPTIONS "-fsanitize=address -fsanitize=undefined")
+   set(EXTRA_SANITIZE_OPTIONS "-fsanitize=address -fsanitize=undefined -O1 -fno-omit-frame-pointer -Wno-pass-failed")
 endif()
 if (FILAMENT_ENABLE_TSAN)
    set(EXTRA_SANITIZE_OPTIONS "-fsanitize=thread")
@@ -467,13 +556,13 @@ if (ANDROID)
     # keep STL debug infos (mimics what the NDK does)
     set(CMAKE_CXX_FLAGS_DEBUG "${CMAKE_CXX_FLAGS_DEBUG} -fno-limit-debug-info")
 endif()
-if (NOT MSVC AND NOT WEBGL)
+if (NOT MSVC AND NOT WASM)
     set(CMAKE_CXX_FLAGS_DEBUG "${CMAKE_CXX_FLAGS_DEBUG} -fstack-protector")
 endif()
 set(CMAKE_CXX_FLAGS_DEBUG "${CMAKE_CXX_FLAGS_DEBUG} ${EXTRA_SANITIZE_OPTIONS}")
 
 if (FILAMENT_ENABLE_COVERAGE)
-    set(CMAKE_CXX_FLAGS_DEBUG "${CMAKE_CXX_FLAGS_DEBUG} -fprofile-instr-generate -fcoverage-mapping")
+    set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} -fprofile-instr-generate -fcoverage-mapping -Wno-pass-failed")
 endif()
 
 # Disable the stack check for macOS to workaround a known issue in clang 11.0.0.
@@ -486,7 +575,7 @@ endif()
 # Linker flags
 # ==================================================================================================
 # Strip unused sections
-if (NOT WEBGL)
+if (NOT WASM)
     set(GC_SECTIONS "-Wl,--gc-sections")
 endif()
 
@@ -497,6 +586,13 @@ endif()
 # See: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/commit/?id=ffcf9c5700e49c0aee42dcba9a12ba21338e8136
 if (LINUX)
     set(NO_EXEC_STACK "-Wl,-z,noexecstack")
+    if (CMAKE_CXX_COMPILER_ID MATCHES "Clang")
+        include(CheckLinkerFlag)
+        check_linker_flag(CXX "-fuse-ld=lld" FILAMENT_HAS_LLD)
+        if (FILAMENT_HAS_LLD)
+            set(LINKER_LLD "-fuse-ld=lld")
+        endif()
+    endif()
 endif()
 
 set(B_SYMBOLIC_FUNCTIONS "-Wl,-Bsymbolic-functions")
@@ -517,10 +613,10 @@ if (APPLE)
     set(CMAKE_CXX_ARCHIVE_CREATE "<CMAKE_AR> qc -S <TARGET> <LINK_FLAGS> <OBJECTS>")
 endif()
 
-set(CMAKE_EXE_LINKER_FLAGS "${CMAKE_EXE_LINKER_FLAGS} ${GC_SECTIONS} ${NO_EXEC_STACK}")
-set(CMAKE_SHARED_LINKER_FLAGS "${CMAKE_SHARED_LINKER_FLAGS} ${GC_SECTIONS} ${B_SYMBOLIC_FUNCTIONS} ${BINARY_ALIGNMENT}")
+set(CMAKE_EXE_LINKER_FLAGS "${CMAKE_EXE_LINKER_FLAGS} ${GC_SECTIONS} ${NO_EXEC_STACK} ${LINKER_LLD}")
+set(CMAKE_SHARED_LINKER_FLAGS "${CMAKE_SHARED_LINKER_FLAGS} ${GC_SECTIONS} ${B_SYMBOLIC_FUNCTIONS} ${BINARY_ALIGNMENT} ${LINKER_LLD}")
 
-if (WEBGL_PTHREADS)
+if (WASM_PTHREADS)
     set(CMAKE_SHARED_LINKER_FLAGS "${CMAKE_SHARED_LINKER_FLAGS} -pthread")
 endif()
 
@@ -550,7 +646,7 @@ endif()
 
 # By default, build with Vulkan support on desktop platforms, although clients must request to use
 # it at run time.
-if (WIN32 OR WEBGL OR IOS)
+if (WIN32 OR WASM OR IOS)
     option(FILAMENT_SUPPORTS_VULKAN "Include the Vulkan backend" OFF)
 else()
     option(FILAMENT_SUPPORTS_VULKAN "Include the Vulkan backend" ON)
@@ -563,8 +659,12 @@ if (FILAMENT_SUPPORTS_WEBGPU)
     add_definitions(-DFILAMENT_SUPPORTS_WEBGPU)
 endif()
 
-# Build with Metal support on non-WebGL Apple platforms.
-if (APPLE AND NOT WEBGL)
+if (FILAMENT_SUPPORTS_WEBP_TEXTURES)
+    add_definitions(-DFILAMENT_SUPPORTS_WEBP_TEXTURES)
+endif()
+
+# Build with Metal support on non-WASM Apple platforms.
+if (APPLE AND NOT WASM)
     option(FILAMENT_SUPPORTS_METAL "Include the Metal backend" ON)
 else()
     option(FILAMENT_SUPPORTS_METAL "Include the Metal backend" OFF)
@@ -574,7 +674,7 @@ if (FILAMENT_SUPPORTS_METAL)
 endif()
 
 # Building filamat increases build times and isn't required for web, so turn it off by default.
-if (NOT WEBGL AND NOT IOS)
+if (NOT WASM)
     option(FILAMENT_BUILD_FILAMAT "Build filamat and JNI buildings" ON)
 else()
     option(FILAMENT_BUILD_FILAMAT "Build filamat and JNI buildings" OFF)
@@ -628,6 +728,9 @@ endif()
 # Target system.
 if (IS_MOBILE_TARGET)
     set(MATC_TARGET mobile)
+elseif (FILAMENT_SUPPORTS_EGL_ON_LINUX)
+    # EGL on Linux runs the GLES backend: needs the mobile shaders too
+    set(MATC_TARGET all)
 else()
     set(MATC_TARGET desktop)
 endif()
@@ -643,18 +746,8 @@ endif()
 if (FILAMENT_SUPPORTS_METAL)
     set(MATC_API_FLAGS ${MATC_API_FLAGS} -a metal)
 endif()
-
-# With WebGPU, push constants are not supported. Skinning uses them.
-# WebGPU has a proposal to add push constants at https://github.com/gpuweb/gpuweb/blob/main/proposals/push-constants.md
-# With WebGPU, Tint does not support ClipDistance which is used in Stereo.  Mentioned in comment
-# https://github.com/google/dawn/blob/855d17b08abdf02f9142bf5a8f14d0ea088810a4/src/tint/lang/spirv/reader/ast_parser/function.cc#L4434
 if (FILAMENT_SUPPORTS_WEBGPU)
-    set(MATC_API_FLAGS ${MATC_API_FLAGS} -a webgpu --variant-filter=stereo)
-endif()
-
-# Disable ESSL 1.0 code generation.
-if (NOT FILAMENT_ENABLE_FEATURE_LEVEL_0)
-    set(MATC_API_FLAGS ${MATC_API_FLAGS} -1)
+    set(MATC_API_FLAGS ${MATC_API_FLAGS} -a webgpu)
 endif()
 
 # Enable debug info (preserves names in SPIR-V)
@@ -668,6 +761,12 @@ if (FILAMENT_DISABLE_MATOPT)
 endif()
 
 set(MATC_BASE_FLAGS ${MATC_API_FLAGS} -p ${MATC_TARGET} ${MATC_OPT_FLAGS})
+
+if (FILAMENT_SUPPORTS_MOTION_VECTORS)
+    add_definitions(-DFILAMENT_SUPPORTS_MOTION_VECTORS)
+else()
+    set(MATC_BASE_FLAGS ${MATC_BASE_FLAGS} -V motionVectors)
+endif()
 
 # ==================================================================================================
 # Distribution
@@ -691,8 +790,11 @@ endif()
 # On Windows machines, the host processor is set to 'AMD64', which we'll interpret as x86_64.
 string(TOLOWER "${DIST_ARCH}" DIST_ARCH)
 string(REPLACE "amd64" "x86_64" DIST_ARCH "${DIST_ARCH}")
-if (NOT DIST_DIR)
+if (NOT DEFINED DIST_DIR)
     set(DIST_DIR "${DIST_ARCH}")
+    if (PLATFORM_NAME)
+        set(DIST_DIR "${DIST_DIR}-${PLATFORM_NAME}")
+    endif()
 endif()
 
 # ==================================================================================================
@@ -708,15 +810,15 @@ function(list_licenses OUTPUT MODULES)
     foreach(module ${_MODULES})
         set(license_path "../../third_party/${module}/LICENSE")
         get_filename_component(fullname "${license_path}" ABSOLUTE)
-        # if(EXISTS ${fullname})
-        #     string(APPEND CONTENT "${STR_OPENER}License and copyrights for ${module}:\n${STR_CLOSER},\n")
-        #     file(READ ${license_path} license_long)
-        #     string(REPLACE "\n" "${STR_CLOSER},\n${STR_OPENER}" license ${license_long})
-        #     string(APPEND CONTENT ${STR_OPENER}${license}\n${STR_CLOSER},)
-        #     string(APPEND CONTENT "\n\n")
-        # else()
-        #     message(AUTHOR_WARNING "${license_path} not found. You can ignore this warning if you have devendored ${module}.")
-        # endif()
+        if(EXISTS ${fullname})
+            string(APPEND CONTENT "${STR_OPENER}License and copyrights for ${module}:\n${STR_CLOSER},\n")
+            file(READ ${license_path} license_long)
+            string(REPLACE "\n" "${STR_CLOSER},\n${STR_OPENER}" license ${license_long})
+            string(APPEND CONTENT ${STR_OPENER}${license}\n${STR_CLOSER},)
+            string(APPEND CONTENT "\n\n")
+        else()
+            message(AUTHOR_WARNING "${license_path} not found. You can ignore this warning if you have devendored ${module}.")
+        endif()
     endforeach()
     configure_file(${FILAMENT}/build/licenses.inc.in ${OUTPUT})
 endfunction()
@@ -801,16 +903,14 @@ if (FILAMENT_IMPORT_PREBUILT_EXECUTABLES_DIR)
    set(IMPORT_EXECUTABLES_DIR ${FILAMENT_IMPORT_PREBUILT_EXECUTABLES_DIR})
 endif()
 
-if (WEBGL)
-    set(IMPORT_EXECUTABLES ${FILAMENT}/${IMPORT_EXECUTABLES_DIR}/ImportExecutables-Release.cmake)
+if (FILAMENT_EXPORT_PREBUILT_EXECUTABLES OR FILAMENT_IMPORT_PREBUILT_EXECUTABLES)
+    set(IMPORT_EXECUTABLES_BUILD_TYPE Prebuilt)
+elseif (WASM)
+    set(IMPORT_EXECUTABLES_BUILD_TYPE Release)
 else()
-    if (FILAMENT_EXPORT_PREBUILT_EXECUTABLES OR FILAMENT_IMPORT_PREBUILT_EXECUTABLES)
-        set(IMPORT_EXECUTABLES_BUILD_TYPE Prebuilt)
-    else()
-        set(IMPORT_EXECUTABLES_BUILD_TYPE ${CMAKE_BUILD_TYPE})
-    endif()
-    set(IMPORT_EXECUTABLES ${FILAMENT}/${IMPORT_EXECUTABLES_DIR}/ImportExecutables-${IMPORT_EXECUTABLES_BUILD_TYPE}.cmake)
+    set(IMPORT_EXECUTABLES_BUILD_TYPE ${CMAKE_BUILD_TYPE})
 endif()
+set(IMPORT_EXECUTABLES ${FILAMENT}/${IMPORT_EXECUTABLES_DIR}/ImportExecutables-${IMPORT_EXECUTABLES_BUILD_TYPE}.cmake)
 
 # ==================================================================================================
 # Common Functions
@@ -835,8 +935,15 @@ function(get_resgen_vars ARCHIVE_DIR ARCHIVE_NAME)
     endif()
     set(RESGEN_HEADER "${ARCHIVE_DIR}/${ARCHIVE_NAME}.h" PARENT_SCOPE)
     # Visual Studio makes it difficult to use assembly without using MASM. MASM doesn't support
-    # the equivalent of .incbin, so on Windows we'll just tell resgen to output a C file.
-    if (WEBGL OR WIN32 OR ANDROID_ON_WINDOWS)
+    # the equivalent of .incbin, so on Windows we tell resgen to output a COFF object (.obj) file
+    # directly. For WebAssembly and Windows-hosted Android builds, we output a C file instead.
+    if (WIN32)
+        set(RESGEN_OUTPUTS "${OUTPUTS};${ARCHIVE_DIR}/${ARCHIVE_NAME}.obj" PARENT_SCOPE)
+        set(RESGEN_FLAGS -qox ${ARCHIVE_DIR} -p ${ARCHIVE_NAME} PARENT_SCOPE)
+        set(RESGEN_SOURCE "${ARCHIVE_DIR}/${ARCHIVE_NAME}.obj" PARENT_SCOPE)
+        set_source_files_properties("${ARCHIVE_DIR}/${ARCHIVE_NAME}.obj"
+                PROPERTIES EXTERNAL_OBJECT TRUE GENERATED TRUE)
+    elseif (WASM OR ANDROID_ON_WINDOWS)
         set(RESGEN_OUTPUTS "${OUTPUTS};${ARCHIVE_DIR}/${ARCHIVE_NAME}.c" PARENT_SCOPE)
         set(RESGEN_FLAGS -qcx ${ARCHIVE_DIR} -p ${ARCHIVE_NAME} PARENT_SCOPE)
         set(RESGEN_SOURCE "${ARCHIVE_DIR}/${ARCHIVE_NAME}.c" PARENT_SCOPE)
@@ -852,41 +959,71 @@ endfunction()
 # Sub-projects
 # ==================================================================================================
 
-find_package(assimp CONFIG REQUIRED)
-find_package(getopt CONFIG REQUIRED)
-find_package(imgui CONFIG REQUIRED)
-find_package(basisu CONFIG REQUIRED)
-find_package(mikktspace CONFIG REQUIRED)
-find_package(glslang CONFIG REQUIRED)
-find_package(meshoptimizer CONFIG REQUIRED)
-find_package(PNG REQUIRED)
-find_package(SPIRV-Tools-opt CONFIG REQUIRED)
-find_package(SPIRV-Tools CONFIG REQUIRED)
-# 1>      
-# 1>      # The static libary is always available.
-# 1>      # It offers full public symbol visibility.
-# 1>      target_link_libraries(main PRIVATE SPIRV-Tools-static)
-find_package(civetweb CONFIG REQUIRED)
-find_package(spirv_cross_core CONFIG REQUIRED)
-find_package(spirv_cross_glsl CONFIG REQUIRED)
-find_package(spirv_cross_msl CONFIG REQUIRED)
-find_package(SDL2 CONFIG REQUIRED)
-# 1>    target_link_libraries(main PRIVATE spirv-cross-core)
-# 1>    target_link_libraries(main PRIVATE spirv-cross-glsl)
-# 1>    target_link_libraries(main PRIVATE civetweb::civetweb civetweb::civetweb-cpp)
-# 1>      find_package(glslang CONFIG REQUIRED)
-# 1>      target_link_libraries(main PRIVATE glslang::glslang glslang::glslang-default-resource-limits glslang::SPIRV glslang::SPVRemapper)
-find_package(spirv-tools CONFIG REQUIRED)
-find_package(tinyexr CONFIG REQUIRED)
-# 1>    target_link_libraries(main PRIVATE unofficial::tinyexr::tinyexr)
+include(CheckSymbolExists)
+check_symbol_exists(getopt_long "getopt.h" HAS_SYSTEM_GETOPT)
+if (NOT HAS_SYSTEM_GETOPT)
+    find_package(getopt CONFIG REQUIRED)
+endif()
 
-# 1>  spirv-tools provides CMake targets:
-# 1>
-# 1>      find_package(SPIRV-Tools CONFIG REQUIRED)
-# 1>      # The static libary is always available.
-# 1>      # It offers full public symbol visibility.
-# 1>      target_link_libraries(main PRIVATE SPIRV-Tools-static)
-#target_link_libraries(main PRIVATE mikktspace::mikktspace)
+find_package(basisu CONFIG REQUIRED)
+find_package(civetweb CONFIG REQUIRED)
+find_package(draco CONFIG REQUIRED)
+find_package(imgui CONFIG REQUIRED)
+find_package(meshoptimizer CONFIG REQUIRED)
+find_package(mikktspace CONFIG REQUIRED)
+find_package(Stb REQUIRED)
+find_package(tsl-robin-map CONFIG REQUIRED)
+find_package(zstd CONFIG REQUIRED)
+find_path(CGLTF_INCLUDE_DIR cgltf.h REQUIRED)
+find_path(JSMN_INCLUDE_DIR jsmn.h REQUIRED)
+
+add_library(cgltf INTERFACE)
+target_include_directories(cgltf INTERFACE
+    $<BUILD_INTERFACE:${CGLTF_INCLUDE_DIR}>
+    $<INSTALL_INTERFACE:include>
+)
+add_library(jsmn INTERFACE)
+target_include_directories(jsmn INTERFACE
+    $<BUILD_INTERFACE:${JSMN_INCLUDE_DIR}>
+    $<INSTALL_INTERFACE:include>
+)
+add_library(stb STATIC ${LIBRARIES}/gltfio/src/StbImageImpl.cpp)
+target_include_directories(stb PUBLIC
+    $<BUILD_INTERFACE:${Stb_INCLUDE_DIR}>
+    $<INSTALL_INTERFACE:include>
+)
+
+if (FILAMENT_USE_ABSEIL_LOGGING OR (FILAMENT_BUILD_TESTING AND (APPLE OR LINUX)))
+    find_package(absl CONFIG REQUIRED)
+endif()
+
+if (FILAMENT_BUILD_TESTING)
+    find_package(benchmark CONFIG REQUIRED)
+    find_package(GTest CONFIG REQUIRED)
+    find_package(SPIRV-Headers CONFIG REQUIRED)
+    add_library(benchmark_main ALIAS benchmark::benchmark_main)
+    add_library(gtest INTERFACE)
+    target_link_libraries(gtest INTERFACE GTest::gtest GTest::gmock)
+endif()
+
+if (FILAMENT_BUILD_FILAMAT OR IS_HOST_PLATFORM)
+    find_package(glslang CONFIG REQUIRED)
+    find_package(spirv_cross_core CONFIG REQUIRED)
+    find_package(spirv_cross_glsl CONFIG REQUIRED)
+    find_package(spirv_cross_msl CONFIG REQUIRED)
+    find_package(SPIRV-Tools CONFIG REQUIRED)
+    find_package(SPIRV-Tools-opt CONFIG REQUIRED)
+endif()
+
+if (IS_HOST_PLATFORM OR ANDROID)
+    find_package(assimp CONFIG REQUIRED)
+endif()
+
+if (IS_HOST_PLATFORM)
+    find_package(PNG REQUIRED)
+    find_package(SDL2 CONFIG REQUIRED)
+    find_package(tinyexr CONFIG REQUIRED)
+endif()
 
 # Common to all platforms
 add_subdirectory(${LIBRARIES}/camutils)
@@ -899,6 +1036,7 @@ add_subdirectory(${LIBRARIES}/gltfio)
 add_subdirectory(${LIBRARIES}/ibl)
 add_subdirectory(${LIBRARIES}/iblprefilter)
 add_subdirectory(${LIBRARIES}/image)
+add_subdirectory(${LIBRARIES}/imagediff)
 add_subdirectory(${LIBRARIES}/ktxreader)
 add_subdirectory(${LIBRARIES}/math)
 add_subdirectory(${LIBRARIES}/mathio)
@@ -906,36 +1044,15 @@ add_subdirectory(${LIBRARIES}/uberz)
 add_subdirectory(${LIBRARIES}/utils)
 add_subdirectory(${LIBRARIES}/viewer)
 add_subdirectory(${FILAMENT}/shaders)
-# add_subdirectory(${EXTERNAL}/libgtest/tnt)
-# add_subdirectory(${EXTERNAL}/abseil/tnt)
-# add_subdirectory(${EXTERNAL}/basisu/tnt)
-# add_subdirectory(${EXTERNAL}/civetweb/tnt)
-# add_subdirectory(${EXTERNAL}/imgui/tnt)
-# add_subdirectory(${EXTERNAL}/robin-map/tnt)
 add_subdirectory(${EXTERNAL}/smol-v/tnt)
-# add_subdirectory(${EXTERNAL}/benchmark/tnt)
-# add_subdirectory(${EXTERNAL}/meshoptimizer/tnt)
-# add_subdirectory(${EXTERNAL}/mikktspace)
-# add_subdirectory(${EXTERNAL}/cgltf/tnt)
-# add_subdirectory(${EXTERNAL}/draco/tnt)
-# add_subdirectory(${EXTERNAL}/jsmn/tnt)
-# add_subdirectory(${EXTERNAL}/stb/tnt)
-# add_subdirectory(${EXTERNAL}/getopt)
-# add_subdirectory(${EXTERNAL}/perfetto/tnt)
-# add_subdirectory(${EXTERNAL}/zstd/tnt)
 
-
+# imageio-lite is needed for viewer
+add_subdirectory(${LIBRARIES}/imageio-lite)
 
 # Note that this has to be placed after mikktspace in order for combine_static_libs to work.
 add_subdirectory(${LIBRARIES}/geometry)
 
 if (FILAMENT_BUILD_FILAMAT OR IS_HOST_PLATFORM)
-    # spirv-tools must come before filamat, as filamat relies on the presence of the
-    # spirv-tools_SOURCE_DIR variable.
-    # set(SPIRV-Headers_SOURCE_DIR ${EXTERNAL}/spirv-headers)
-    # add_subdirectory(${EXTERNAL}/spirv-tools)
-    # add_subdirectory(${EXTERNAL}/glslang/tnt)
-    # add_subdirectory(${EXTERNAL}/spirv-cross/tnt)
     add_subdirectory(${LIBRARIES}/filamat)
 
     # the material debugger requires filamat
@@ -949,19 +1066,18 @@ if (FILAMENT_ENABLE_FGVIEWER)
 endif()
 
 if (FILAMENT_SUPPORTS_WEBP_TEXTURES)
-    # add_subdirectory(${EXTERNAL}/libwebp/tnt)
-    add_definitions(-DFILAMENT_SUPPORTS_WEBP_TEXTURES)
+    find_package(WebP CONFIG REQUIRED)
+    add_library(webpdecoder ALIAS WebP::webpdecoder)
 endif()
 
 if (FILAMENT_SUPPORTS_VULKAN)
+    find_package(SPIRV-Headers CONFIG REQUIRED)
+    find_package(VulkanMemoryAllocator CONFIG REQUIRED)
     add_subdirectory(${LIBRARIES}/bluevk)
-    # add_subdirectory(${EXTERNAL}/vkmemalloc/tnt)
-    set(SPIRV_HEADERS_SKIP_EXAMPLES ON)
-    # add_subdirectory(${EXTERNAL}/spirv-headers)
 endif()
 
-if (FILAMENT_SUPPORTS_WEBGPU)
-    # add_subdirectory(${EXTERNAL}/dawn/tnt/)
+if (FILAMENT_SUPPORTS_WEBGPU AND NOT WASM)
+    message(FATAL_ERROR "WebGPU is unavailable in this devendored build")
 endif()
 
 # Add filament after dawn, since filament/backend depends on dawn targets.
@@ -969,31 +1085,35 @@ add_subdirectory(${FILAMENT}/filament)
 
 set(FILAMENT_SAMPLES_BINARY_DIR ${PROJECT_BINARY_DIR}/samples)
 
-if (WEBGL)
+# assimp is only used by filamentapp's MeshAssimp, which is not built for WASM.
+
+# filamentapp must come before the web/ subdirectories so that its target is
+# already defined when the WASM samples link against it.
+if (IS_HOST_PLATFORM OR ANDROID OR WASM)
+   add_subdirectory(${LIBRARIES}/filamentapp)
+endif()
+
+if (WASM)
     add_subdirectory(web/filament-js)
-    add_subdirectory(web/samples)
+    add_subdirectory(web/examples)
+    # Excluded from the default build so that building filament.js does not also build the
+    # samples, their resources, and the IBL cmgen produces for them. Build the samples through
+    # the filament-samples target, or name one, e.g. gltf_viewer.
+    add_subdirectory(${FILAMENT}/samples EXCLUDE_FROM_ALL)
 endif()
 
 if (IS_HOST_PLATFORM)
     if (FILAMENT_SUPPORTS_OPENGL)
         add_subdirectory(${LIBRARIES}/bluegl)
     endif()
-    if (NOT FILAMENT_SKIP_SDL2)
-      add_subdirectory(${LIBRARIES}/filamentapp)
-    endif()
     add_subdirectory(${LIBRARIES}/imageio)
     add_subdirectory(${LIBRARIES}/filament-matp)
 
     add_subdirectory(${FILAMENT}/samples)
 
-    # add_subdirectory(${EXTERNAL}/libassimp/tnt)
-    # add_subdirectory(${EXTERNAL}/libpng/tnt)
-    # add_subdirectory(${EXTERNAL}/libsdl2/tnt)
-    # add_subdirectory(${EXTERNAL}/libz/tnt)
-    # add_subdirectory(${EXTERNAL}/tinyexr/tnt)
-
     add_subdirectory(${TOOLS}/cmgen)
     add_subdirectory(${TOOLS}/cso-lut)
+    add_subdirectory(${TOOLS}/diffimg)
     add_subdirectory(${TOOLS}/filamesh)
     add_subdirectory(${TOOLS}/glslminifier)
     add_subdirectory(${TOOLS}/matc)
@@ -1008,9 +1128,91 @@ if (IS_HOST_PLATFORM)
     add_subdirectory(${TOOLS}/roughness-prefilter)
     add_subdirectory(${TOOLS}/specular-color)
     add_subdirectory(${TOOLS}/uberz)
+    add_subdirectory(${TOOLS}/specgen)
 endif()
 
-# Generate exported executables for cross-compiled builds (Android, WebGL, and iOS)
+# Generate exported executables for cross-compiled builds (Android, WASM, and iOS)
 if ((NOT CMAKE_CROSSCOMPILING AND NOT FILAMENT_IMPORT_PREBUILT_EXECUTABLES) OR FILAMENT_EXPORT_PREBUILT_EXECUTABLES)
     export(TARGETS matc cmgen filamesh mipgen resgen uberz glslminifier FILE ${IMPORT_EXECUTABLES})
 endif()
+
+# Builds libfilament-samples.a, which the sample-cpp-viewer Android app links against.
+if (ANDROID)
+    add_subdirectory(${FILAMENT}/samples)
+endif()
+
+# ==================================================================================================
+# CMake package
+# ==================================================================================================
+
+include(CMakePackageConfigHelpers)
+
+function(unofficial_filament_export_target TARGET_NAME)
+    if (NOT TARGET ${TARGET_NAME})
+        return()
+    endif()
+
+    get_target_property(TARGET_TYPE ${TARGET_NAME} TYPE)
+    if (TARGET_TYPE STREQUAL "EXECUTABLE")
+        return()
+    endif()
+
+    get_target_property(INCLUDE_DIRS ${TARGET_NAME} INTERFACE_INCLUDE_DIRECTORIES)
+    if (INCLUDE_DIRS AND NOT "${INCLUDE_DIRS}" MATCHES "BUILD_INTERFACE")
+        set_target_properties(${TARGET_NAME} PROPERTIES INTERFACE_INCLUDE_DIRECTORIES
+            "$<BUILD_INTERFACE:${INCLUDE_DIRS}>$<INSTALL_INTERFACE:include>"
+        )
+    endif()
+
+    install(TARGETS ${TARGET_NAME}
+        EXPORT unofficial-filament-targets
+        ARCHIVE DESTINATION lib/${DIST_DIR}
+        LIBRARY DESTINATION lib/${DIST_DIR}
+        RUNTIME DESTINATION bin
+    )
+endfunction()
+
+set(UNOFFICIAL_FILAMENT_LIBRARY_TARGETS
+    backend backend_headers bluegl bluevk camutils cgltf filaflat filabridge filagui filamat
+    filament filamentapp filamentapp-resources filamentapp-web-resources filament-iblprefilter
+    filameshio generatePrefilterMipmap geometry gltfio gltfio_core ibl ibl-lite image imagediff
+    imageio imageio-lite jsmn ktxreader matdbg matdbg_resources math mathio matp shaders smol-v stb
+    uberarchive uberzlib utils viewer vkshaders
+)
+foreach(TARGET_NAME IN LISTS UNOFFICIAL_FILAMENT_LIBRARY_TARGETS)
+    unofficial_filament_export_target(${TARGET_NAME})
+endforeach()
+
+set(UNOFFICIAL_FILAMENT_WITH_FILAMAT OFF)
+if (FILAMENT_BUILD_FILAMAT OR IS_HOST_PLATFORM)
+    set(UNOFFICIAL_FILAMENT_WITH_FILAMAT ON)
+endif()
+set(UNOFFICIAL_FILAMENT_WITH_VULKAN ${FILAMENT_SUPPORTS_VULKAN})
+set(UNOFFICIAL_FILAMENT_WITH_GETOPT OFF)
+if (NOT HAS_SYSTEM_GETOPT)
+    set(UNOFFICIAL_FILAMENT_WITH_GETOPT ON)
+endif()
+set(UNOFFICIAL_FILAMENT_WITH_ABSEIL ${FILAMENT_USE_ABSEIL_LOGGING})
+set(UNOFFICIAL_FILAMENT_WITH_WEBP ${FILAMENT_SUPPORTS_WEBP_TEXTURES})
+set(UNOFFICIAL_FILAMENT_WITH_THREADS ${LINUX})
+
+write_basic_package_version_file(
+    "${CMAKE_BINARY_DIR}/unofficial-filamentConfigVersion.cmake"
+    VERSION 1.81.0
+    COMPATIBILITY SameMajorVersion
+)
+configure_package_config_file(
+    "${CMAKE_CURRENT_LIST_DIR}/filamentConfig.cmake.in"
+    "${CMAKE_BINARY_DIR}/unofficial-filamentConfig.cmake"
+    INSTALL_DESTINATION share/unofficial-filament
+)
+install(FILES
+    "${CMAKE_BINARY_DIR}/unofficial-filamentConfig.cmake"
+    "${CMAKE_BINARY_DIR}/unofficial-filamentConfigVersion.cmake"
+    DESTINATION share/unofficial-filament
+)
+install(EXPORT unofficial-filament-targets
+    NAMESPACE unofficial-filament::
+    DESTINATION share/unofficial-filament
+    FILE unofficial-filamentTargets.cmake
+)

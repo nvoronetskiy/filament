@@ -16,24 +16,24 @@
 
 #include "MaterialCompiler.h"
 
-#include <memory>
-#include <iostream>
-#include <utility>
+#include "glslang/Include/intermediate.h"
 
-#include <filamat/MaterialBuilder.h>
+#include "sca/builtinResource.h"
 
 #include <filament-matp/Config.h>
+
+#include <filamat/MaterialBuilder.h>
 
 #include <utils/JobSystem.h>
 #include <utils/Log.h>
 #include <utils/Path.h>
 
 #include <glslang/SPIRV/GlslangToSpv.h>
-#include "glslang/Include/intermediate.h"
-
-#include "sca/builtinResource.h"
-
 #include <smolv.h>
+
+#include <iostream>
+#include <memory>
+#include <utility>
 
 using namespace utils;
 using namespace filamat;
@@ -96,6 +96,10 @@ bool MaterialCompiler::run(const matp::Config& config) {
     if (!status.isOk()) {
         std::cerr << status.getMessage() << std::endl;
         return false;
+    }
+
+    if (config.getIncludeSourceMaterial()) {
+        builder.materialSource(std::string_view(buffer.get(), size));
     }
 
     // If we're reflecting parameters, the MaterialParser will have handled it inside of parse().

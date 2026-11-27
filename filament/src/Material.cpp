@@ -142,8 +142,16 @@ bool Material::hasParameter(const char* name) const noexcept {
     return downcast(this)->hasParameter(name);
 }
 
+bool Material::hasParameter(std::string_view name) const noexcept {
+    return downcast(this)->hasParameter(name);
+}
+
 bool Material::isSampler(const char* name) const noexcept {
     return downcast(this)->isSampler(name);
+}
+
+std::string_view Material::getSource() const noexcept {
+    return downcast(this)->getSource();
 }
 
 const char* Material::getParameterTransformName(const char* samplerName) const noexcept {
@@ -151,10 +159,6 @@ const char* Material::getParameterTransformName(const char* samplerName) const n
 }
 
 MaterialInstance* Material::getDefaultInstance() noexcept {
-    return downcast(this)->getDefaultInstance();
-}
-
-MaterialInstance const* Material::getDefaultInstance() const noexcept {
     return downcast(this)->getDefaultInstance();
 }
 

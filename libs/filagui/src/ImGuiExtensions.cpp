@@ -16,12 +16,12 @@
 
 #include <filagui/ImGuiExtensions.h>
 
-#include <imgui.h>
-#include <imgui_internal.h>
-
+#include <math/quat.h>
 #include <math/scalar.h>
 #include <math/vec3.h>
-#include <math/quat.h>
+
+#include <imgui.h>
+#include <imgui_internal.h>
 
 #include <algorithm>
 #include <limits>
@@ -60,14 +60,6 @@ static ImVector<ImU32> s_ArrowColLight[4];
 inline float ImVec2Cross(const ImVec2& left, const ImVec2& right) {
     return (left.x * right.y) - (left.y * right.x);
 }
-
-//static inline ImVec2 operator+(const ImVec2& lhs, const ImVec2& rhs) {
-//    return ImVec2(lhs.x+rhs.x, lhs.y+rhs.y);
-//}
-//
-//static inline ImVec2 operator-(const ImVec2& lhs, const ImVec2& rhs) {
-//    return ImVec2(lhs.x-rhs.x, lhs.y-rhs.y);
-//}
 
 namespace ImGuiExt {
 

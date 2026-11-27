@@ -17,28 +17,31 @@
 
 #include "MaterialParser.h"
 
-#include <filaflat/ChunkContainer.h>
-#include <filaflat/MaterialChunk.h>
-#include <filaflat/DictionaryReader.h>
-#include <filaflat/Unflattener.h>
+#include <private/filament/BufferInterfaceBlock.h>
+#include <private/filament/ConstantInfo.h>
+#include <private/filament/EngineEnums.h>
+#include <private/filament/PushConstantInfo.h>
+#include <private/filament/SamplerInterfaceBlock.h>
+#include <private/filament/SubpassInfo.h>
+#include <private/filament/Variant.h>
 
 #include <filament/MaterialChunkType.h>
 
-#include <private/filament/SamplerInterfaceBlock.h>
-#include <private/filament/BufferInterfaceBlock.h>
-#include <private/filament/SubpassInfo.h>
-#include <private/filament/Variant.h>
-#include <private/filament/ConstantInfo.h>
-#include <private/filament/PushConstantInfo.h>
-#include <private/filament/EngineEnums.h>
+#include <filaflat/ChunkContainer.h>
+#include <filaflat/DictionaryReader.h>
+#include <filaflat/MaterialChunk.h>
+#include <filaflat/Unflattener.h>
 
 #include <backend/DriverEnums.h>
 #include <backend/Program.h>
 
+#include <utils/bitset.h>
 #include <utils/compiler.h>
 #include <utils/CString.h>
 #include <utils/FixedCapacityVector.h>
 #include <utils/Hash.h>
+
+#include <zstd.h>
 
 #include <array>
 #include <atomic>
@@ -46,8 +49,8 @@
 #include <tuple>
 #include <utility>
 
-#include <stdlib.h>
 #include <stdint.h>
+#include <stdlib.h>
 #include <string.h>
 
 using namespace utils;
@@ -80,8 +83,14 @@ constexpr std::pair<ChunkType, ChunkType> shaderLanguageToTags(ShaderLanguage co
 
 MaterialParser::MaterialParserDetails::MaterialParserDetails(
         FixedCapacityVector<ShaderLanguage> preferredLanguages, const void* data,
-        size_t const size)
-    : mManagedBuffer(data, size),
+        size_t const size, bool const copyPayload)
+    // Binary dictionary chunks (SPIR-V SMOL-V and MetalLibrary) pad blobs to 8-byte offsets
+    // relative to the start of the package and expect 8-byte pointer alignment. Built-in resgen
+    // packages are 8-byte aligned; fall back to an aligned heap copy if a caller supplies an
+    // unaligned buffer while parsing shader chunks (keeping language-less cache probes zero-copy).
+    : mManagedBuffer(data, size,
+              copyPayload || (!preferredLanguages.empty() &&
+                              reinterpret_cast<uintptr_t>(data) % 8u != 0u)),
       mChunkContainer(mManagedBuffer.data(), mManagedBuffer.size()),
       mPreferredLanguages(std::move(preferredLanguages)),
       mMaterialChunk(mChunkContainer) {
@@ -100,13 +109,20 @@ bool MaterialParser::MaterialParserDetails::getFromSimpleChunk(
     return false;
 }
 
-MaterialParser::MaterialParserDetails::ManagedBuffer::ManagedBuffer(const void* start, size_t const size)
-        : mStart(malloc(size)), mSize(size) {
-    memcpy(mStart, start, size);
+MaterialParser::MaterialParserDetails::ManagedBuffer::ManagedBuffer(
+        const void* start, size_t const size, bool const copyPayload)
+        : mStart(copyPayload ? malloc(size) : const_cast<void*>(start)),
+          mSize(size),
+          mOwnsBuffer(copyPayload) {
+    if (copyPayload && size > 0) {
+        memcpy(mStart, start, size);
+    }
 }
 
 MaterialParser::MaterialParserDetails::ManagedBuffer::~ManagedBuffer() noexcept {
-    free(mStart);
+    if (mOwnsBuffer) {
+        free(mStart);
+    }
 }
 
 // ------------------------------------------------------------------------------------------------
@@ -138,8 +154,8 @@ bool MaterialParser::get(typename T::Container* container) const noexcept {
 }
 
 MaterialParser::MaterialParser(FixedCapacityVector<ShaderLanguage> preferredLanguages,
-        const void* data, size_t const size)
-    : mImpl(std::move(preferredLanguages), data, size) {
+        const void* data, size_t const size, bool const copyPayload)
+    : mImpl(std::move(preferredLanguages), data, size, copyPayload) {
 }
 
 ChunkContainer& MaterialParser::getChunkContainer() noexcept {
@@ -148,6 +164,10 @@ ChunkContainer& MaterialParser::getChunkContainer() noexcept {
 
 ChunkContainer const& MaterialParser::getChunkContainer() const noexcept {
     return mImpl.mChunkContainer;
+}
+
+bool MaterialParser::parseChunkContainer() noexcept {
+    return getChunkContainer().parse();
 }
 
 MaterialParser::ParseResult MaterialParser::parse() noexcept {
@@ -206,7 +226,7 @@ uint32_t MaterialParser::computeCrc32() const noexcept {
 }
 
 std::optional<uint32_t> MaterialParser::getPrecomputedCrc32() const noexcept {
-    std::optional<uint32_t> cachedCrc32 = mCrc32.load(std::memory_order_relaxed);
+    uint32_t cachedCrc32 = mCrc32.load(std::memory_order_relaxed);
     if (cachedCrc32) {
         return cachedCrc32;
     }
@@ -237,11 +257,50 @@ bool MaterialParser::getName(CString* cstring) const noexcept {
    return unflattener.read(cstring);
 }
 
-bool MaterialParser::getCacheId(uint64_t* cacheId) const noexcept {
-   auto [start, end] = mImpl.mChunkContainer.getChunkRange(MaterialCacheId);
-    if (start == end) return false;
-   Unflattener unflattener(start, end);
-   return unflattener.read(cacheId);
+bool MaterialParser::getSourceShader(CString* cstring) const noexcept {
+    auto [start, end] = mImpl.mChunkContainer.getChunkRange(MaterialSource);
+    // Source material is optional, treat it as a success.
+    if (start == end) return true;
+
+    Unflattener unflattener(start, end);
+
+    // First get the compressed blob.
+    const char* compressed;
+    size_t compressedSize = 0;
+    if (!unflattener.read(&compressed, &compressedSize)) {
+        return false;
+    }
+
+    // Get the bound and decompress it.
+    unsigned long long const frameContentSize =
+            ZSTD_getFrameContentSize(compressed, compressedSize);
+    if (frameContentSize == ZSTD_CONTENTSIZE_ERROR ||
+            frameContentSize == ZSTD_CONTENTSIZE_UNKNOWN) {
+        return false;
+    }
+    // Reject implausibly large declared sizes to prevent unbounded allocation
+    // from attacker-controlled .filamat files (decompression bomb).
+    static constexpr size_t MAX_ZSTD_DECOMPRESSED_SIZE = 256u * 1024u * 1024u; // 256 MiB
+    if (UTILS_UNLIKELY(frameContentSize > MAX_ZSTD_DECOMPRESSED_SIZE)) {
+        return false;
+    }
+    size_t const decompressBound = static_cast<size_t>(frameContentSize);
+
+    CString dst(decompressBound);
+    char emptyDummy = 0;
+    void* const dstBuffer = decompressBound > 0
+            ? static_cast<void*>(dst.data())
+            : static_cast<void*>(&emptyDummy);
+    const size_t decompressed =
+            ZSTD_decompress(
+                    dstBuffer, decompressBound,
+                    compressed, compressedSize);
+    if (ZSTD_isError(decompressed) || decompressed != decompressBound) {
+        return false;
+    }
+    *cstring = std::move(dst);
+
+    return true;
 }
 
 bool MaterialParser::getUIB(BufferInterfaceBlock* container) const noexcept {
@@ -371,6 +430,30 @@ bool MaterialParser::getCustomBlendFunction(std::array<BlendFunction, 4>* value)
     (*value)[1] = BlendFunction((blendFunctions >> 16) & 0xFF);
     (*value)[2] = BlendFunction((blendFunctions >>  8) & 0xFF);
     (*value)[3] = BlendFunction((blendFunctions >>  0) & 0xFF);
+    // RasterState keeps these in 4-bit fields, so values 11 to 15 would reach the backends.
+    // Lists every enumerator so -Wswitch fails the build when BlendFunction grows.
+    auto const isValid = [](BlendFunction const function) {
+        switch (function) {
+            case BlendFunction::ZERO:
+            case BlendFunction::ONE:
+            case BlendFunction::SRC_COLOR:
+            case BlendFunction::ONE_MINUS_SRC_COLOR:
+            case BlendFunction::DST_COLOR:
+            case BlendFunction::ONE_MINUS_DST_COLOR:
+            case BlendFunction::SRC_ALPHA:
+            case BlendFunction::ONE_MINUS_SRC_ALPHA:
+            case BlendFunction::DST_ALPHA:
+            case BlendFunction::ONE_MINUS_DST_ALPHA:
+            case BlendFunction::SRC_ALPHA_SATURATE:
+                return true;
+        }
+        return false;
+    };
+    for (BlendFunction const function : *value) {
+        if (!isValid(function)) {
+            return false;
+        }
+    }
     return result;
 }
 
@@ -459,6 +542,95 @@ bool MaterialParser::getShader(ShaderContent& shader,
 // ------------------------------------------------------------------------------------------------
 
 
+namespace {
+
+// The enum values below are read verbatim from the material file and must be validated before
+// being cast, otherwise the rest of the engine ends up switching over a value that matches no
+// case and silently doing nothing -- or worse, classifying it inconsistently (e.g.
+// DescriptorSetLayoutDescriptor::isSampler() is a range test, not a switch).
+//
+// These are deliberately written as exhaustive switches with *no* `default` label: -Wswitch is
+// an error in our clang builds, so adding an enumerator breaks the build here and forces an
+// explicit decision about whether the new value may appear in a material file. Do not
+// "simplify" them into a comparison against the last enumerator, and do not add a `default`.
+
+constexpr bool isValidUniformType(uint8_t const value) noexcept {
+    // note: casting an out-of-range value is well-defined, UniformType has a fixed underlying
+    // type, so the switch below simply matches no case.
+    switch (UniformType(value)) {
+        case UniformType::BOOL:
+        case UniformType::BOOL2:
+        case UniformType::BOOL3:
+        case UniformType::BOOL4:
+        case UniformType::FLOAT:
+        case UniformType::FLOAT2:
+        case UniformType::FLOAT3:
+        case UniformType::FLOAT4:
+        case UniformType::INT:
+        case UniformType::INT2:
+        case UniformType::INT3:
+        case UniformType::INT4:
+        case UniformType::UINT:
+        case UniformType::UINT2:
+        case UniformType::UINT3:
+        case UniformType::UINT4:
+        case UniformType::MAT3:
+        case UniformType::MAT4:
+        case UniformType::STRUCT:
+            return true;
+    }
+    return false;
+}
+
+constexpr bool isValidPrecision(uint8_t const value) noexcept {
+    switch (Precision(value)) {
+        case Precision::LOW:
+        case Precision::MEDIUM:
+        case Precision::HIGH:
+        case Precision::DEFAULT:
+            return true;
+    }
+    return false;
+}
+
+constexpr bool isValidDescriptorType(uint8_t const value) noexcept {
+    switch (DescriptorType(value)) {
+        case DescriptorType::SAMPLER_2D_FLOAT:
+        case DescriptorType::SAMPLER_2D_INT:
+        case DescriptorType::SAMPLER_2D_UINT:
+        case DescriptorType::SAMPLER_2D_DEPTH:
+        case DescriptorType::SAMPLER_2D_ARRAY_FLOAT:
+        case DescriptorType::SAMPLER_2D_ARRAY_INT:
+        case DescriptorType::SAMPLER_2D_ARRAY_UINT:
+        case DescriptorType::SAMPLER_2D_ARRAY_DEPTH:
+        case DescriptorType::SAMPLER_CUBE_FLOAT:
+        case DescriptorType::SAMPLER_CUBE_INT:
+        case DescriptorType::SAMPLER_CUBE_UINT:
+        case DescriptorType::SAMPLER_CUBE_DEPTH:
+        case DescriptorType::SAMPLER_CUBE_ARRAY_FLOAT:
+        case DescriptorType::SAMPLER_CUBE_ARRAY_INT:
+        case DescriptorType::SAMPLER_CUBE_ARRAY_UINT:
+        case DescriptorType::SAMPLER_CUBE_ARRAY_DEPTH:
+        case DescriptorType::SAMPLER_3D_FLOAT:
+        case DescriptorType::SAMPLER_3D_INT:
+        case DescriptorType::SAMPLER_3D_UINT:
+        case DescriptorType::SAMPLER_2D_MS_FLOAT:
+        case DescriptorType::SAMPLER_2D_MS_INT:
+        case DescriptorType::SAMPLER_2D_MS_UINT:
+        case DescriptorType::SAMPLER_2D_MS_ARRAY_FLOAT:
+        case DescriptorType::SAMPLER_2D_MS_ARRAY_INT:
+        case DescriptorType::SAMPLER_2D_MS_ARRAY_UINT:
+        case DescriptorType::SAMPLER_EXTERNAL:
+        case DescriptorType::UNIFORM_BUFFER:
+        case DescriptorType::SHADER_STORAGE_BUFFER:
+        case DescriptorType::INPUT_ATTACHMENT:
+            return true;
+    }
+    return false;
+}
+
+} // anonymous namespace
+
 bool ChunkUniformInterfaceBlock::unflatten(Unflattener& unflattener,
         BufferInterfaceBlock* uib) {
 
@@ -476,6 +648,13 @@ bool ChunkUniformInterfaceBlock::unflatten(Unflattener& unflattener,
     if (!unflattener.read(&numFields)) {
         return false;
     }
+    // Field offsets are uint16_t words and every field takes at least one word.
+    if (UTILS_UNLIKELY(numFields > UINT16_MAX)) {
+        return false;
+    }
+
+    // Field offsets are uint16_t words and a std140 array element takes at least 4 words.
+    static constexpr uint64_t MAX_FIELD_SIZE = UINT16_MAX / 4;
 
     for (uint64_t i = 0; i < numFields; i++) {
         CString fieldName;
@@ -491,12 +670,23 @@ bool ChunkUniformInterfaceBlock::unflatten(Unflattener& unflattener,
         if (!unflattener.read(&fieldSize)) {
             return false;
         }
+        if (UTILS_UNLIKELY(fieldSize > MAX_FIELD_SIZE)) {
+            return false;
+        }
 
         if (!unflattener.read(&fieldType)) {
             return false;
         }
+        // STRUCT needs a stride, which this chunk does not carry.
+        if (UTILS_UNLIKELY(!isValidUniformType(fieldType) ||
+                UniformType(fieldType) == UniformType::STRUCT)) {
+            return false;
+        }
 
         if (!unflattener.read(&fieldPrecision)) {
+            return false;
+        }
+        if (UTILS_UNLIKELY(!isValidPrecision(fieldPrecision))) {
             return false;
         }
 
@@ -549,6 +739,10 @@ bool ChunkSamplerInterfaceBlock::unflatten(Unflattener& unflattener,
         }
 
         if (!unflattener.read(&fieldBinding)) {
+            return false;
+        }
+
+        if (fieldBinding >= MAX_DESCRIPTOR_COUNT) {
             return false;
         }
 
@@ -635,6 +829,10 @@ bool ChunkSubpassInterfaceBlock::unflatten(Unflattener& unflattener,
             return false;
         }
 
+        if (subpass->binding >= MAX_DESCRIPTOR_COUNT) {
+            return false;
+        }
+
         subpass->type = SubpassType (subpassType);
         subpass->format = Format (subpassFormat);
         subpass->precision = Precision (subpassPrecision);
@@ -651,12 +849,20 @@ bool ChunkBindingUniformInfo::unflatten(Unflattener& unflattener,
     if (!unflattener.read(&bindingPointCount)) {
         return false;
     }
+    if (bindingPointCount > MAX_DESCRIPTOR_COUNT) {
+        return false;
+    }
     bindingUniformInfo->reserve(bindingPointCount);
     for (size_t i = 0; i < bindingPointCount; i++) {
         uint8_t index;
         if (!unflattener.read(&index)) {
             return false;
         }
+        if (index >= Program::UNIFORM_BINDING_COUNT) {
+            // could be a malicious or broken binary
+            return false;
+        }
+
         CString uboName;
         if (!unflattener.read(&uboName)) {
             return false;
@@ -672,6 +878,10 @@ bool ChunkBindingUniformInfo::unflatten(Unflattener& unflattener,
             if (!unflattener.read(&name)) {
                 return false;
             }
+            // `offset` and `size` describe a range inside a uniform buffer whose size is not
+            // known here (it depends on the binding point and, for the per-material block, on
+            // the engine's layout). They are therefore validated against the actual buffer in
+            // OpenGLProgram::updateUniforms(), which is the only consumer.
             uint16_t offset;
             if (!unflattener.read(&offset)) {
                 return false;
@@ -682,6 +892,10 @@ bool ChunkBindingUniformInfo::unflatten(Unflattener& unflattener,
             }
             uint8_t type;
             if (!unflattener.read(&type)) {
+                return false;
+            }
+            if (!isValidUniformType(type)) {
+                // could be a malicious or broken binary
                 return false;
             }
             uniforms.push_back({ name, offset, size, UniformType(type) });
@@ -725,9 +939,13 @@ bool ChunkDescriptorBindingsInfo::unflatten(Unflattener& unflattener,
     if (!unflattener.read(&descriptorCount)) {
         return false;
     }
+    if (descriptorCount > MAX_DESCRIPTOR_COUNT) {
+        return false;
+    }
 
     auto& descriptors = (*container)[+DescriptorSetBindingPoints::PER_MATERIAL];
     descriptors.reserve(descriptorCount);
+    bitset64 seenBindings;
     for (size_t i = 0; i < descriptorCount; i++) {
         CString name;
         if (!unflattener.read(&name)) {
@@ -737,10 +955,24 @@ bool ChunkDescriptorBindingsInfo::unflatten(Unflattener& unflattener,
         if (!unflattener.read(&type)) {
             return false;
         }
+        if (!isValidDescriptorType(type)) {
+            // could be a malicious or broken binary
+            return false;
+        }
         uint8_t binding;
         if (!unflattener.read(&binding)) {
             return false;
         }
+        if (binding >= MAX_DESCRIPTOR_COUNT) {
+            // could be a malicious or broken binary. `binding` is used to index fixed-size
+            // per-set arrays and 64-bit bitsets in the backends (e.g. BindingMap) as well as
+            // in DescriptorSetLayout, so it must be in range.
+            return false;
+        }
+        if (seenBindings[binding]) {
+            return false;
+        }
+        seenBindings.set(binding);
         descriptors.push_back({
                 std::move(name),
                 DescriptorType(type),
@@ -756,11 +988,20 @@ bool ChunkDescriptorSetLayoutInfo::unflatten(Unflattener& unflattener,
     if (!unflattener.read(&descriptorCount)) {
         return false;
     }
-    auto& descriptors = container->bindings;
+    if (descriptorCount > MAX_DESCRIPTOR_COUNT) {
+        return false;
+    }
+    auto& descriptors = container->descriptors;
     descriptors.reserve(descriptorCount);
+    bitset64 seenBindings;
+    bool hasDynamicOffset = false;
     for (size_t i = 0; i < descriptorCount; i++) {
         uint8_t type;
         if (!unflattener.read(&type)) {
+            return false;
+        }
+        if (!isValidDescriptorType(type)) {
+            // could be a malicious or broken binary
             return false;
         }
         uint8_t stageFlags;
@@ -771,9 +1012,29 @@ bool ChunkDescriptorSetLayoutInfo::unflatten(Unflattener& unflattener,
         if (!unflattener.read(&binding)) {
             return false;
         }
+        if (binding >= MAX_DESCRIPTOR_COUNT) {
+            // could be a malicious or broken binary. `binding` is used to index fixed-size
+            // per-set arrays and 64-bit bitsets (e.g. DescriptorSetLayout::mSamplers), so it
+            // must be in range.
+            return false;
+        }
+        if (seenBindings[binding]) {
+            // The frontend keeps the last entry for a binding while backends may count every
+            // entry, so a repeated binding makes them disagree about the layout.
+            return false;
+        }
+        seenBindings.set(binding);
         uint8_t flags;
         if (!unflattener.read(&flags)) {
             return false;
+        }
+        if (any(DescriptorFlags(flags) & DescriptorFlags::DYNAMIC_OFFSET)) {
+            // FMaterialInstance::use() binds this set with exactly one dynamic offset, and
+            // backends read as many offsets as the layout declares.
+            if (hasDynamicOffset) {
+                return false;
+            }
+            hasDynamicOffset = true;
         }
         uint16_t count;
         if (!unflattener.read(&count)) {
@@ -797,6 +1058,15 @@ bool ChunkMaterialConstants::unflatten(Unflattener& unflattener,
     // Read number of constants.
     uint64_t numConstants = 0;
     if (!unflattener.read(&numConstants)) {
+        return false;
+    }
+
+    // FixedCapacityVector::size_type is 32 bits, so a count of 2^32 or more is silently
+    // truncated by reserve()/resize() while the loop below iterates the full 64-bit count,
+    // which would write past the allocation. A count larger than the bytes remaining in the
+    // chunk cannot be valid either. Reject both before sizing the container.
+    if (numConstants > std::numeric_limits<decltype(materialConstants->size())>::max() ||
+            unflattener.willOverflow(numConstants)) {
         return false;
     }
 
@@ -840,6 +1110,15 @@ bool ChunkMaterialPushConstants::unflatten(Unflattener& unflattener,
     // Read number of constants.
     uint64_t numConstants = 0;
     if (!unflattener.read(&numConstants)) {
+        return false;
+    }
+
+    // FixedCapacityVector::size_type is 32 bits, so a count of 2^32 or more is silently
+    // truncated by reserve()/resize() while the loop below iterates the full 64-bit count,
+    // which would write past the allocation. A count larger than the bytes remaining in the
+    // chunk cannot be valid either. Reject both before sizing the container.
+    if (numConstants > std::numeric_limits<decltype(materialPushConstants->size())>::max() ||
+            unflattener.willOverflow(numConstants)) {
         return false;
     }
 

@@ -14,6 +14,9 @@
  * limitations under the License.
  */
 
+#include <filament/MaterialChunkType.h>
+#include <filament/MaterialEnums.h>
+
 #include <matdbg/ShaderExtractor.h>
 
 #include <filaflat/ChunkContainer.h>
@@ -21,13 +24,10 @@
 #include <filaflat/MaterialChunk.h>
 #include <filaflat/Unflattener.h>
 
-#include <filament/MaterialChunkType.h>
-#include <filament/MaterialEnums.h>
-
 #include <backend/DriverEnums.h>
 
-#include <spirv_cross/spirv_glsl.hpp>
 #include <spirv-tools/libspirv.h>
+#include <spirv_cross/spirv_glsl.hpp>
 
 using namespace filament;
 using namespace backend;

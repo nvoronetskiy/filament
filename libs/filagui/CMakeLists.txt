@@ -92,6 +92,7 @@ include_directories(${GENERATION_ROOT})
 
 add_library(${TARGET} STATIC ${PUBLIC_HDRS} ${SRCS} ${RESGEN_SOURCE})
 
+target_compile_definitions(${TARGET} PUBLIC IMGUI_DEFINE_MATH_OPERATORS)
 target_link_libraries(${TARGET} PUBLIC imgui::imgui filament)
 
 target_include_directories(${TARGET} PUBLIC ${PUBLIC_HDR_DIR})

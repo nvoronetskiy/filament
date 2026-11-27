@@ -36,8 +36,8 @@ set_target_properties(${TARGET} PROPERTIES FOLDER Libs)
 target_link_libraries(${TARGET} PUBLIC image math PNG::PNG unofficial::tinyexr::tinyexr utils basisu::basisu_encoder)
 if (WIN32)
     target_link_libraries(${TARGET} PRIVATE wsock32)
-endif() 
-  
+endif()
+
 # ==================================================================================================
 # Compiler flags
 # ==================================================================================================
